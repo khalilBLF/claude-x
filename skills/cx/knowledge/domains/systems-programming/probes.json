@@ -1,0 +1,179 @@
+{
+  "domain": "systems-programming",
+  "probes": [
+    {
+      "id": "c-unbounded-string-api",
+      "severity": "high",
+      "files": "\\.(c|cc|cpp|cxx|h|hh|hpp)$",
+      "match": "^(?![ \\t]*(?://|\\*|/\\*))[^\\n]{0,200}?(?<!\\b(?:int|char|void)\\s{0,3}\\*?\\s{0,3})(\\bgets\\(|\\b(?:strcpy|strcat)\\s*\\((?![^,()\\n]{1,80},\\s*\\\"(?:[^\\\"\\\\\\n]|\\\\.){0,80}\\\"\\s*\\))|\\bv?sprintf\\s*\\(\\s*[^,\\n]{1,80},\\s*(?:\\\"[^\\\"\\n]{0,200}%[-+ #0-9.*]*s|[a-zA-Z_]))",
+      "message": "Unbounded string API: input longer than the destination overflows the buffer (stack smash, RCE); gets cannot be used safely at all.",
+      "fix": "Use snprintf/strlcpy-style bounded calls (or std::string / std::format) and check the return for truncation.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/net/parse.c",
+        "bad": "char name[64];\nstrcpy(name, req->user);",
+        "good": "char name[64];\nint n = snprintf(name, sizeof name, \"%s\", req->user);\nif (n < 0 || (size_t)n >= sizeof name) return -1;"
+      }
+    },
+    {
+      "id": "c-format-string-variable",
+      "severity": "high",
+      "files": "\\.(c|cc|cpp|cxx|h|hpp)$",
+      "match": "^(?![ \\t]*#\\s*define)[^\\n]{0,200}?(\\bf?printf\\(\\s*(stderr\\s*,\\s*|stdout\\s*,\\s*)?[a-z][\\w>.\\[\\]-]{0,40}\\s*\\)|\\bsyslog\\(\\s*\\w+\\s*,\\s*[a-z][\\w>.-]{0,40}\\s*\\))",
+      "message": "External data used as the format string: %n and %s in it read or write arbitrary memory.",
+      "fix": "Pass a literal format: printf(\"%s\", msg); enable -Wformat=2 -Werror=format-security.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "src/log.c",
+        "bad": "void log_msg(const char *msg) {\n  fprintf(stderr, msg);\n}",
+        "good": "void log_msg(const char *msg) {\n  fprintf(stderr, \"%s\", msg);\n}"
+      }
+    },
+    {
+      "id": "unsigned-countdown-loop",
+      "severity": "medium",
+      "files": "\\.(c|cc|cpp|cxx|h|hpp)$",
+      "match": "for\\s*\\(\\s*(size_t|unsigned(\\s+int)?|uint\\d+_t)\\s+(\\w+)\\s*=[^;]{1,40};\\s*\\3\\s*>=\\s*0\\s*;",
+      "message": "Unsigned loop counter tested with >= 0 is always true: the loop wraps past zero and reads far out of bounds.",
+      "fix": "Count down with for (size_t i = n; i-- > 0;) or use a signed index type.",
+      "see": "MODULE.md#failure-catalog",
+      "examples": {
+        "path": "src/buf.c",
+        "bad": "for (size_t i = len - 1; i >= 0; --i) out[j++] = in[i];",
+        "good": "for (size_t i = len; i-- > 0;) out[j++] = in[i];"
+      }
+    },
+    {
+      "id": "c-alloc-size-overflow",
+      "severity": "low",
+      "files": "\\.(c|cc|cpp|cxx)$",
+      "match": "\\b(malloc|realloc)\\(\\s*(?!sizeof\\b)[\\w>.-]{1,40}\\s*\\*\\s*(sizeof\\b|[\\w>.-]{1,40}\\s*\\))",
+      "unless": "__builtin_mul_overflow|ckd_mul|SIZE_MAX\\s*/|reallocarray",
+      "message": "Allocation size is a raw multiplication: an attacker-sized count wraps it, malloc returns a tiny buffer and the copy overflows.",
+      "fix": "Use calloc(n, size) or reallocarray, or check with __builtin_mul_overflow / ckd_mul (C23) before allocating.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/image.c",
+        "bad": "pixels = malloc(hdr->w * sizeof(uint32_t) * hdr->h);",
+        "good": "size_t n;\nif (__builtin_mul_overflow((size_t)hdr->w, (size_t)hdr->h, &n)) return -1;\npixels = calloc(n, sizeof(uint32_t));"
+      }
+    },
+    {
+      "id": "cpp-volatile-as-thread-sync",
+      "severity": "medium",
+      "files": "\\.(cc|cpp|cxx|hpp|hh|c|h)$",
+      "when": "std::thread|std::jthread|pthread_create|std::async",
+      "match": "\\bvolatile\\s+(bool|int|unsigned|long|size_t|u?int\\d+_t)\\s+\\w+",
+      "unless": "sig_atomic_t",
+      "message": "volatile used to share a flag between threads: no atomicity, no ordering; a data race (UB) that breaks on ARM or under optimization.",
+      "fix": "Use std::atomic<bool> (C11 _Atomic) with release/acquire, or a mutex + condition variable for waiting.",
+      "see": "memory-model-and-concurrency.md",
+      "examples": {
+        "path": "src/worker.cpp",
+        "bad": "#include <thread>\nvolatile bool stop = false;\nstd::thread t([] { while (!stop) work(); });",
+        "good": "#include <thread>\n#include <atomic>\nstd::atomic<bool> stop{false};\nstd::thread t([] { while (!stop.load(std::memory_order_acquire)) work(); });"
+      }
+    },
+    {
+      "id": "rust-unsafe-without-safety",
+      "severity": "low",
+      "files": "^(?!(.*/)?(benches|examples)/).*\\.rs$",
+      "match": "^(?![^\\n]{0,300}//[^\\n]{0,300}\\b(safety|safe|sound|soundness|invariant)\\b)(?<!//[^\\n]{0,300}\\b(safety|safe|sound|soundness|invariant)\\b[^\\n]{0,300}\\n(?:[^\\n]{0,300}\\n){0,10})[^\\n]{0,200}\\bunsafe\\s*\\{",
+      "message": "unsafe block without a // SAFETY: comment: the invariant that makes it sound is unstated, so the next edit breaks it unnoticed.",
+      "fix": "Add // SAFETY: <invariant and why it holds> right above the block, keep it minimal; enable clippy::undocumented_unsafe_blocks and run Miri on its tests.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/ring.rs",
+        "bad": "fn get(&self, i: usize) -> u8 {\n    unsafe { *self.buf.get_unchecked(i & self.mask) }\n}",
+        "good": "fn get(&self, i: usize) -> u8 {\n    // SAFETY: mask = len - 1 and len is a power of two, so i & mask < len.\n    unsafe { *self.buf.get_unchecked(i & self.mask) }\n}"
+      },
+      "flags": "i"
+    },
+    {
+      "id": "rust-std-guard-across-await",
+      "severity": "medium",
+      "files": "\\.rs$",
+      "when": "async fn|async move|async \\{",
+      "match": "let\\s+(?:mut\\s+)?(\\w+)\\s*=\\s*[\\w.()]{1,80}\\.lock\\(\\)(?:\\.unwrap\\(\\)|\\.expect\\([^)]{0,80}\\)|\\?);(?:(?!drop\\(\\1\\))[^}]){0,400}?\\.await",
+      "message": "A std Mutex guard is alive across .await: the future is not Send, or another task on the same thread deadlocks waiting for the lock.",
+      "fix": "Copy what you need and drop the guard (inner block or drop(guard)) before awaiting; use tokio::sync::Mutex only if the lock must span the await.",
+      "see": "memory-model-and-concurrency.md",
+      "examples": {
+        "path": "src/cache.rs",
+        "bad": "async fn refresh(&self) {\n    let mut map = self.map.lock().unwrap();\n    let v = fetch().await;\n    map.insert(1, v);\n}",
+        "good": "async fn refresh(&self) {\n    let v = fetch().await;\n    let mut map = self.map.lock().unwrap();\n    map.insert(1, v);\n}"
+      }
+    },
+    {
+      "id": "go-waitgroup-add-inside-goroutine",
+      "severity": "medium",
+      "files": "\\.go$",
+      "match": "go\\s+func\\s*\\([^)]{0,80}\\)\\s*\\{\\s*\\n?\\s*\\w+\\.Add\\(\\s*1\\s*\\)",
+      "message": "WaitGroup.Add runs inside the new goroutine: Wait can return before Add executes, so work is skipped or Done panics with a negative counter.",
+      "fix": "Call wg.Add(1) before the go statement, or use wg.Go(func() { ... }) on Go 1.25+.",
+      "see": "memory-model-and-concurrency.md",
+      "examples": {
+        "path": "internal/sync/fan.go",
+        "bad": "for _, j := range jobs {\n\tgo func() {\n\t\twg.Add(1)\n\t\tdefer wg.Done()\n\t\trun(j)\n\t}()\n}\nwg.Wait()",
+        "good": "for _, j := range jobs {\n\twg.Add(1)\n\tgo func() {\n\t\tdefer wg.Done()\n\t\trun(j)\n\t}()\n}\nwg.Wait()"
+      }
+    },
+    {
+      "id": "go-defer-in-loop",
+      "severity": "medium",
+      "files": "\\.go$",
+      "match": "^([ \\t]*)for\\b[^{\\n]{0,120}\\{(?:(?!\\n\\1\\}|func\\s?\\()[\\s\\S]){0,400}?\\bdefer\\s+\\w+\\.(Close|Unlock|Rollback)\\(",
+      "message": "defer inside a loop runs only when the function returns: files, locks or transactions pile up until it does (fd exhaustion, deadlock).",
+      "fix": "Move the loop body into a helper function (or closure called per iteration) so the defer runs each iteration, or close explicitly.",
+      "see": "MODULE.md#review-checklist",
+      "examples": {
+        "path": "cmd/scan/main.go",
+        "bad": "for _, p := range paths {\n\tf, err := os.Open(p)\n\tif err != nil { return err }\n\tdefer f.Close()\n\tscan(f)\n}",
+        "good": "for _, p := range paths {\n\tif err := scanFile(p); err != nil { return err }\n}"
+      }
+    },
+    {
+      "id": "rust-static-mut",
+      "severity": "low",
+      "files": "\\.rs$",
+      "match": "^\\s*(pub(\\([\\w:]+\\))?\\s+)?static\\s+mut\\s+\\w+",
+      "message": "static mut: every access is unsafe and racy; edition 2024 denies taking references to it.",
+      "fix": "Use an atomic, Mutex/OnceLock/LazyLock, or a raw pointer via &raw mut with a documented single-thread invariant.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "src/state.rs",
+        "bad": "static mut COUNTER: u32 = 0;",
+        "good": "static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);"
+      }
+    },
+    {
+      "id": "cmake-minimum-below-3-5",
+      "severity": "medium",
+      "files": "(^|/)CMakeLists\\.txt$|\\.cmake$",
+      "match": "\\bcmake_minimum_required\\s*\\(\\s*VERSION\\s+(2\\.\\d{1,3}|3\\.[0-4])(\\.\\d{1,3}){0,2}\\s*(FATAL_ERROR\\s*)?\\)",
+      "flags": "i",
+      "message": "cmake_minimum_required below 3.5: CMake 4.x removed that compatibility, so configure fails with an error on every current CMake.",
+      "fix": "Use a range: cmake_minimum_required(VERSION 3.20...4.5) (oldest CMake you support ... newest you tested). For vendored projects, update them; CMAKE_POLICY_VERSION_MINIMUM=3.5 is a stopgap.",
+      "see": "build-link-abi.md",
+      "examples": {
+        "path": "CMakeLists.txt",
+        "bad": "cmake_minimum_required(VERSION 3.1)\nproject(demo C CXX)\nadd_executable(demo main.cpp)",
+        "good": "cmake_minimum_required(VERSION 3.20...4.5)\nproject(demo C CXX)\nadd_executable(demo main.cpp)"
+      }
+    },
+    {
+      "id": "rust-cstring-temp-as-ptr",
+      "severity": "high",
+      "files": "\\.rs$",
+      "match": "\\blet\\s+(mut\\s+)?\\w+\\s*(:[^=\\n]{1,60})?=\\s*(std::ffi::|ffi::)?CString::new\\([^;\\n]{0,160}?\\)\\s*(\\.unwrap\\(\\)|\\.expect\\([^)\\n]{0,80}\\)|\\?)\\s*\\.as_ptr\\(\\)",
+      "message": "Pointer taken from a temporary CString: the CString is dropped at the end of the statement, so the stored pointer dangles when C reads it.",
+      "fix": "Bind the CString first and keep it alive while C uses the pointer: let name = CString::new(s)?; ffi_call(name.as_ptr()); or hand ownership to C with into_raw plus a matching free.",
+      "see": "unsafe-ffi-interop.md",
+      "examples": {
+        "path": "src/ffi.rs",
+        "bad": "pub fn open(path: &str) -> Result<Handle, Error> {\n    let p = CString::new(path)?.as_ptr();\n    let h = unsafe { sys::db_open(p) };\n    Handle::new(h)\n}",
+        "good": "pub fn open(path: &str) -> Result<Handle, Error> {\n    let p = CString::new(path)?;\n    let h = unsafe { sys::db_open(p.as_ptr()) };\n    Handle::new(h)\n}"
+      }
+    }
+  ]
+}

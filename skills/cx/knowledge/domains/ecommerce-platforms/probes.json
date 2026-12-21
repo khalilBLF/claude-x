@@ -1,0 +1,185 @@
+{
+  "domain": "ecommerce-platforms",
+  "probes": [
+    {
+      "id": "shopify-hmac-over-parsed-body",
+      "severity": "high",
+      "files": "\\.(m?[jt]s|py)$",
+      "when": "shopify|Shopify|SHOPIFY",
+      "match": "createHmac\\(\\s*['\"]sha256['\"][^)]{0,120}\\)\\s*\\.update\\(\\s*JSON\\.stringify\\(|hmac\\.new\\([^\\n]{0,160}?json\\.dumps\\(",
+      "message": "Shopify HMAC computed over re-serialised JSON: bytes differ from what Shopify signed, so valid webhooks fail or the check gets disabled.",
+      "fix": "Compute the HMAC over the raw request bytes (express.raw, await req.arrayBuffer(), request.get_data()), base64-encode, compare with timingSafeEqual.",
+      "see": "shopify-apps.md",
+      "examples": {
+        "path": "src/webhooks/shopify.ts",
+        "bad": "const digest = crypto.createHmac('sha256', process.env.SHOPIFY_API_SECRET).update(JSON.stringify(req.body)).digest('base64');",
+        "good": "const digest = crypto.createHmac('sha256', process.env.SHOPIFY_API_SECRET).update(rawBody).digest('base64');"
+      }
+    },
+    {
+      "id": "app-proxy-customer-id-unverified",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|py|rb|php)$",
+      "match": "logged_in_customer_id",
+      "unless": "signature|appProxy|verifyAppProxy|validate_?hmac|verify_?proxy",
+      "message": "App proxy handler trusts logged_in_customer_id without checking the proxy signature: anyone can call it with another customer's id.",
+      "fix": "Verify the signature (hex HMAC of sorted params, client secret) and a timestamp within 90 s first; with the React Router template use authenticate.public.appProxy(request).",
+      "see": "shopify-apps.md",
+      "examples": {
+        "path": "app/routes/proxy.orders.ts",
+        "bad": "export async function loader({ request }) {\n  const id = new URL(request.url).searchParams.get('logged_in_customer_id');\n  return json(await ordersFor(id));\n}",
+        "good": "export async function loader({ request }) {\n  await authenticate.public.appProxy(request);\n  const id = new URL(request.url).searchParams.get('logged_in_customer_id');\n  return json(await ordersFor(id));\n}"
+      }
+    },
+    {
+      "id": "shopify-toml-no-compliance-webhooks",
+      "severity": "medium",
+      "files": "(^|/)shopify\\.app(\\.[\\w-]+)?\\.toml$",
+      "match": "^\\[webhooks\\]",
+      "unless": "compliance_topics",
+      "message": "shopify.app.toml declares webhooks but no compliance topics: App Store review rejects the app and data-deletion requests are never handled.",
+      "fix": "Add a subscription with compliance_topics = [\"customers/data_request\", \"customers/redact\", \"shop/redact\"] and implement export/deletion for each.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "shopify.app.toml",
+        "bad": "[webhooks]\napi_version = \"2026-10\"\n  [[webhooks.subscriptions]]\n  topics = [\"app/uninstalled\"]\n  uri = \"/webhooks\"",
+        "good": "[webhooks]\napi_version = \"2026-10\"\n  [[webhooks.subscriptions]]\n  topics = [\"app/uninstalled\"]\n  uri = \"/webhooks\"\n  [[webhooks.subscriptions]]\n  compliance_topics = [\"customers/data_request\", \"customers/redact\", \"shop/redact\"]\n  uri = \"/webhooks/compliance\""
+      }
+    },
+    {
+      "id": "shopify-api-version-expired",
+      "severity": "medium",
+      "files": "^(?!.*/rest/admin/20\\d\\d-\\d\\d/).*\\.(m?[jt]sx?|py|rb|php|toml)$",
+      "when": "shopify|Shopify|SHOPIFY",
+      "match": "^(?![ \\t]*(?:\\*|//|#|/\\*))[^\\n]{0,200}?(?:api_version\\s*[:=]\\s*[\"']20(?:1\\d|2[0-4]|25)-\\d\\d[\"']|ApiVersion\\.(?:January|April|July|October)(?:1\\d|2[0-5])\\b|/admin/api/20(?:1\\d|2[0-4]|25)-\\d\\d/|apiVersion\\s*:\\s*['\"]20(?:1\\d|2[0-4]|25)-(?:01|04|07|10)['\"]|Session\\([^\\n]{0,80}?[\"']20(?:1\\d|2[0-4]|25)-(?:01|04|07|10)[\"'])",
+      "message": "Shopify API version from 2025 or earlier: past its 12-month support, requests fall forward silently and payloads change under you.",
+      "fix": "Pin the current stable version (2026-10 in Dec 2026) in the client, shopify.app.toml and extensions together; upgrade every quarter against the changelog.",
+      "see": "shopify-apps.md",
+      "examples": {
+        "path": "app/shopify.server.ts",
+        "bad": "const shopify = shopifyApp({ apiVersion: ApiVersion.January25, scopes: ['read_products'] });",
+        "good": "const shopify = shopifyApp({ apiVersion: ApiVersion.October26, scopes: ['read_products'] });"
+      }
+    },
+    {
+      "id": "shopify-offline-token-non-expiring",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|py|rb|php)$",
+      "when": "client_secret",
+      "match": "/admin/oauth/access_token",
+      "unless": "expiring|refresh_token|client_credentials",
+      "message": "Custom Shopify OAuth/token exchange without expiring=1: public apps get auth errors from 2027-01-01 (new custom apps since 2026-12-01).",
+      "fix": "Send expiring=1, store access_token + refresh_token + expiry, refresh before the 1 h expiry (one refresh per shop at a time), or use @shopify/shopify-api.",
+      "see": "shopify-apps.md",
+      "examples": {
+        "path": "server/auth/callback.js",
+        "bad": "const r = await fetch(`https://${shop}/admin/oauth/access_token`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ client_id: KEY, client_secret: SECRET, code }) });",
+        "good": "const r = await fetch(`https://${shop}/admin/oauth/access_token`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ client_id: KEY, client_secret: SECRET, code, expiring: '1' }) });\nconst { access_token, refresh_token, expires_in } = await r.json();"
+      }
+    },
+    {
+      "id": "shopify-mutation-missing-idempotent",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|py|rb|php|graphql|gql)$",
+      "when": "mutation",
+      "match": "(?<!mutation\\s)\\b(?:inventory(?:Adjust|Set|Move|SetOnHand)Quantities|refundCreate)\\s*\\(\\s*(?:input|\\$)",
+      "unless": "@idempotent",
+      "message": "Inventory or refund mutation without @idempotent: errors at runtime from API 2026-04, and a retried call on older versions adjusts stock or refunds twice.",
+      "fix": "Add @idempotent(key: $key) after the arguments with a UUID stored per business operation, reuse it on retries; handle IDEMPOTENCY_CONCURRENT_REQUEST.",
+      "see": "shopify-apps.md",
+      "examples": {
+        "path": "app/services/stock.server.ts",
+        "bad": "const res = await admin.graphql(`#graphql\n  mutation adjust($input: InventoryAdjustQuantitiesInput!) {\n    inventoryAdjustQuantities(input: $input) { userErrors { field message } }\n  }`, { variables: { input } });",
+        "good": "const res = await admin.graphql(`#graphql\n  mutation adjust($input: InventoryAdjustQuantitiesInput!, $key: String!) {\n    inventoryAdjustQuantities(input: $input) @idempotent(key: $key) { userErrors { field message } }\n  }`, { variables: { input, key: op.idempotencyKey } });"
+      }
+    },
+    {
+      "id": "shopify-inventory-compare-quantity-removed",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|py|rb|php|graphql|gql|json)$",
+      "when": "inventorySetQuantities|InventorySetQuantit",
+      "match": "\\b(?:compareQuantity|ignoreCompareQuantity)\\b[\"']?\\s*:",
+      "message": "compareQuantity/ignoreCompareQuantity were removed from inventorySetQuantities in 2026-04: the call fails after the bump and the lost-update guard goes.",
+      "fix": "Send changeFromQuantity (the quantity you read) per item, or explicitly null to skip the check; retry on CHANGE_FROM_QUANTITY_STALE with a fresh read.",
+      "see": "shopify-apps.md",
+      "examples": {
+        "path": "app/jobs/sync-stock.ts",
+        "bad": "const input = { name: 'available', reason: 'correction', ignoreCompareQuantity: true, quantities: [{ inventoryItemId, locationId, quantity }] };\nawait admin.graphql(SET, { variables: { input } }); // inventorySetQuantities",
+        "good": "const input = { name: 'available', reason: 'correction', quantities: [{ inventoryItemId, locationId, quantity, changeFromQuantity: seen }] };\nawait admin.graphql(SET, { variables: { input } }); // inventorySetQuantities"
+      }
+    },
+    {
+      "id": "liquid-unescaped-user-input",
+      "severity": "high",
+      "files": "\\.liquid$",
+      "match": "\\{\\{-?\\s*(search\\.terms|request\\.path|current_tags)\\s*-?\\}\\}",
+      "message": "Liquid does not auto-escape: a value the URL controls (search terms, path, tags) is printed raw, so a crafted link runs script on the store.",
+      "fix": "Escape it: {{ search.terms | escape }} in HTML and attributes, | url_encode in URLs, | json inside script tags (no extra quotes).",
+      "see": "shopify-themes-hydrogen.md",
+      "examples": {
+        "path": "sections/main-search.liquid",
+        "bad": "<h1>Results for {{ search.terms }}</h1>",
+        "good": "<h1>Results for {{ search.terms | escape }}</h1>"
+      }
+    },
+    {
+      "id": "woo-order-post-meta",
+      "severity": "medium",
+      "files": "\\.php$",
+      "match": "\\b(get|update|add|delete)_post_meta\\(\\s*\\$(order_id|order->get_id\\(\\)|order->id\\b)|['\"]post_type['\"]\\s*=>\\s*['\"]shop_order['\"]",
+      "message": "Order data read or written through the posts table: with HPOS (default, sync-on-read off since 10.7) the values are stale or lost.",
+      "fix": "Use wc_get_order()/wc_get_orders() and $order->get_meta()/update_meta_data() + $order->save(); declare custom_order_tables compatibility.",
+      "see": "woocommerce.md",
+      "examples": {
+        "path": "includes/class-dz-shipping.php",
+        "bad": "update_post_meta( $order_id, '_dz_wilaya', $wilaya );",
+        "good": "$order = wc_get_order( $order_id );\n$order->update_meta_data( '_dz_wilaya', $wilaya );\n$order->save();"
+      }
+    },
+    {
+      "id": "woo-stock-read-modify-write",
+      "severity": "high",
+      "files": "\\.php$",
+      "match": "set_stock_quantity\\(\\s*(?:\\(int\\)\\s*|intval\\(\\s*)?\\$\\w+->get_stock_quantity\\(\\)\\s*\\)?\\s*-",
+      "message": "Stock is read, reduced in PHP and saved: two concurrent orders both see the last unit and the product oversells.",
+      "fix": "Call wc_update_product_stock( $product, $qty, 'decrease' ) (atomic SQL) or wc_reduce_stock_levels( $order_id ) once per order.",
+      "see": "woocommerce.md",
+      "examples": {
+        "path": "includes/class-cod-orders.php",
+        "bad": "$product->set_stock_quantity( $product->get_stock_quantity() - $qty );\n$product->save();",
+        "good": "wc_update_product_stock( $product, $qty, 'decrease' );"
+      }
+    },
+    {
+      "id": "order-price-from-request",
+      "severity": "high",
+      "files": "\\.(m?[jt]s|py|php)$",
+      "when": "draftOrderCreate|orderCreate|ordersCreate|wc/v3/orders|createOrder|wc_create_order",
+      "match": "\\b(originalUnitPrice|price|unit_price|total|subtotal|shipping_total|shippingPrice|deliveryFee)\\s*:\\s*(?:(?:req|request|ctx\\.request)\\.body\\.|(?:body|payload)\\.(?:price|total|subtotal|amount|shipping\\w*|deliveryFee)\\b)|=>\\s*\\$_(POST|REQUEST)\\[\\s*['\"](price|total|subtotal|shipping\\w*)['\"]|['\"](?:price|total|subtotal|shipping_total)['\"]\\s*:\\s*request\\.(?:json|form|data|POST)\\[\\s*['\"](?:price|total|subtotal|shipping\\w*)",
+      "message": "Order created with a price, total or shipping fee taken from the request: buyers can order anything for any amount (common in COD forms).",
+      "fix": "Send only variant id, quantity and wilaya/delivery mode; load the variant price and the courier fee on the server and compute totals there.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "app/routes/api.cod-order.ts",
+        "bad": "await admin.graphql(`mutation draftOrderCreate($input: DraftOrderInput!) { draftOrderCreate(input: $input) { draftOrder { id } } }`, { variables: { input: { lineItems: [{ variantId: body.variantId, quantity: 1, originalUnitPrice: req.body.price }] } } });",
+        "good": "const price = await variantPrice(body.variantId);\nawait admin.graphql(`mutation draftOrderCreate($input: DraftOrderInput!) { draftOrderCreate(input: $input) { draftOrder { id } } }`, { variables: { input: { lineItems: [{ variantId: body.variantId, quantity: 1 }] } } });"
+      }
+    },
+    {
+      "id": "woo-webhook-signature-unchecked",
+      "severity": "high",
+      "files": "\\.(m?[jt]s|py|php)$",
+      "flags": "i",
+      "match": "x-wc-webhook-(topic|resource|event)|HTTP_X_WC_WEBHOOK_(TOPIC|RESOURCE|EVENT)",
+      "unless": "x-wc-webhook-signature|HTTP_X_WC_WEBHOOK_SIGNATURE|hash_hmac|createHmac|hmac\\.new|compare_digest",
+      "message": "WooCommerce webhook receiver reads the topic but never checks X-WC-Webhook-Signature: anyone can post fake orders or status changes.",
+      "fix": "Compute base64 HMAC-SHA256 of the raw body with the webhook secret, compare in constant time with X-WC-Webhook-Signature, dedupe on X-WC-Webhook-Delivery-ID.",
+      "see": "woocommerce.md",
+      "examples": {
+        "path": "src/routes/woo-webhook.ts",
+        "bad": "app.post('/woo', express.json(), async (req, res) => {\n  const topic = req.get('x-wc-webhook-topic');\n  await handle(topic, req.body);\n  res.sendStatus(200);\n});",
+        "good": "app.post('/woo', express.raw({ type: '*/*' }), async (req, res) => {\n  const sig = createHmac('sha256', SECRET).update(req.body).digest();\n  if (!safeEq(sig, Buffer.from(req.get('x-wc-webhook-signature') ?? '', 'base64'))) return res.sendStatus(401);\n  await handle(req.get('x-wc-webhook-topic'), JSON.parse(req.body));\n  res.sendStatus(200);\n});"
+      }
+    }
+  ]
+}

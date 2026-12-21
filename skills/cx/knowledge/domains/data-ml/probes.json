@@ -1,0 +1,187 @@
+{
+  "domain": "data-ml",
+  "probes": [
+    {
+      "id": "transform-fit-before-split",
+      "severity": "high",
+      "files": "\\.(py|ipynb)$",
+      "match": "\\.fit(?:_transform)?\\(\\s*(?:X|X_all|features|df\\[[^\\]\\n]{1,80}\\])\\s*[,)][\\s\\S]{0,800}?\\btrain_test_split\\(",
+      "unless": "\\bPipeline\\(|\\bmake_pipeline\\(",
+      "message": "A transform is fitted on the full dataset before train_test_split: test statistics leak into training and the offline score is inflated.",
+      "fix": "Split first, then fit inside a sklearn Pipeline/ColumnTransformer so every CV fold refits it on its own training part.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "train.py",
+        "bad": "X = scaler.fit_transform(X)\nX_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2)",
+        "good": "X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2)\npipe = make_pipeline(StandardScaler(), LogisticRegression())\npipe.fit(X_train, y_train)"
+      }
+    },
+    {
+      "id": "random-split-on-time-features",
+      "severity": "medium",
+      "files": "\\.(py|ipynb)$",
+      "when": "\\.shift\\(\\s*-?\\d|\\.rolling\\(|\\.ewm\\(|\\blag_?\\d|\\blag_\\w+\\s*=|\\[['\\\"]lag_",
+      "match": "\\btrain_test_split\\((?![^)\\n]{0,300}shuffle\\s*=\\s*False)",
+      "unless": "TimeSeriesSplit|GroupKFold|GroupShuffleSplit|cutoff",
+      "message": "Lag/rolling features with a shuffled random split: rows from the future train the model that is scored on the past, so the metric is fiction.",
+      "fix": "Split by time: a cutoff date or TimeSeriesSplit (with a gap), shuffle=False, and compute rolling features only from rows before each cutoff.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "notebooks/forecast.py",
+        "bad": "df['lag_7'] = df['sales'].shift(7)\nX_tr, X_te, y_tr, y_te = train_test_split(X, y, test_size=0.2)",
+        "good": "df['lag_7'] = df['sales'].shift(7)\nX_tr, X_te, y_tr, y_te = train_test_split(X, y, test_size=0.2, shuffle=False)"
+      }
+    },
+    {
+      "id": "pandas-chained-assignment",
+      "severity": "medium",
+      "files": "\\.(py|ipynb)$",
+      "when": "import pandas|from pandas|\\bpd\\.",
+      "match": "\\b\\w{0,20}(?:df|data|frame)\\w{0,20}(?:\\.i?loc)?\\[(?!\\s*['\\\"])(?=[^=\\n]{0,120}?(?:[<>]|[=!]=|\\.isin\\(|\\.isna\\(|\\.notna\\(|\\.isnull\\(|\\.notnull\\(|\\.str\\.|~|\\bmask\\b|\\bcond\\w*|\\bidx\\b))[^\\[\\]\\n]{0,80}(?:\\[[^\\[\\]\\n]{0,60}\\][^\\[\\]\\n]{0,80})?\\]\\[\\s*['\\\"][\\w ]{1,60}['\\\"]\\s*\\]\\s*=(?!=)|\\b\\w{0,20}(?:df|data|frame)\\w{0,20}\\[\\s*['\\\"][\\w ]{1,60}['\\\"]\\s*\\]\\[(?=[^=\\n]{0,120}?(?:[<>]|[=!]=|\\.isin\\(|\\.isna\\(|\\.notna\\(|\\.isnull\\(|\\.notnull\\(|\\.str\\.|~|\\bmask\\b|\\bcond\\w*|\\bidx\\b))[^\\[\\]\\n]{0,80}(?:\\[[^\\[\\]\\n]{0,60}\\][^\\[\\]\\n]{0,80})?\\]\\s*=(?!=)|\\b\\w+\\[\\s*['\\\"][\\w ]{1,60}['\\\"]\\s*\\]\\.(?:fillna|replace|ffill|bfill|interpolate|clip|where|mask|dropna|drop_duplicates|sort_values|rename)\\([^\\n]{0,200}?\\binplace\\s*=\\s*True",
+      "message": "Chained assignment (df[m][\"c\"] = v, df[\"c\"].fillna(inplace=True)): under pandas 3 copy-on-write it warns and leaves the frame unchanged.",
+      "fix": "One indexing call: df.loc[mask, \"col\"] = v; for column methods reassign: df[\"c\"] = df[\"c\"].fillna(0) (or df.fillna({\"c\": 0}, inplace=True)).",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "etl/clean.py",
+        "bad": "import pandas as pd\ndf[\"age\"].fillna(df[\"age\"].median(), inplace=True)\ndf[df.amount < 0][\"amount\"] = 0",
+        "good": "import pandas as pd\ndf[\"age\"] = df[\"age\"].fillna(df[\"age\"].median())\ndf.loc[df.amount < 0, \"amount\"] = 0"
+      }
+    },
+    {
+      "id": "unsafe-model-deserialization",
+      "severity": "high",
+      "files": "\\.(py|ipynb)$",
+      "match": "\\b(?:pickle|cloudpickle|dill|joblib)\\.loads?\\(\\s*(?:[\\w.]{0,20}BytesIO\\(\\s*)?(?:urlopen\\(|urllib\\.request\\.urlopen\\(|requests\\.get\\(|httpx\\.get\\(|resp(?:onse)?\\.(?:content|read\\(\\))|r\\.content\\b|upload)|\\bpd\\.read_pickle\\(\\s*(?:['\\\"]https?://|url\\b|uploaded|request)",
+      "message": "Model/pickle artifact loaded from a URL or upload with pickle/joblib/cloudpickle/read_pickle: whoever controls that source runs code on your machine.",
+      "fix": "Download artifacts you produced, verify a pinned sha256 before loading, or exchange models as ONNX/skops (reviewed trusted types)/safetensors.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "serve/load.py",
+        "bad": "model = joblib.load(urlopen(MODEL_URL))",
+        "good": "path = fetch_verified(MODEL_URL, sha256=MODEL_SHA256)\nsess = onnxruntime.InferenceSession(path)"
+      }
+    },
+    {
+      "id": "row-wise-python-loop",
+      "severity": "low",
+      "files": "\\.(py|ipynb)$",
+      "when": "import pandas|import polars|\\bpd\\.|\\bpl\\.",
+      "match": "\\.iterrows\\(\\)|\\.apply\\([^\\n]{0,200}axis\\s*=\\s*(?:1|['\"]columns['\"])|\\.map_elements\\(",
+      "message": "Row-by-row Python over a dataframe (iterrows, apply axis=1, map_elements): 100-1000x slower than expressions and blocks the lazy optimizer.",
+      "fix": "Rewrite as vectorized column expressions (np.where, pl.when/then, joins); keep Python UDFs only for small frames.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "features/build.py",
+        "bad": "import pandas as pd\ndf[\"total\"] = df.apply(lambda r: r.qty * r.price, axis=1)",
+        "good": "import pandas as pd\ndf[\"total\"] = df[\"qty\"] * df[\"price\"]"
+      }
+    },
+    {
+      "id": "inference-without-eval-mode",
+      "severity": "medium",
+      "files": "\\.(py|ipynb)$",
+      "when": "(?:Dropout|BatchNorm\\w*|\\.dropout\\(|torchvision\\.models|from_pretrained\\(|timm\\.create_model)[\\s\\S]{0,40000}?(?:\\.backward\\(|\\boptim\\.)|(?:\\.backward\\(|\\boptim\\.)[\\s\\S]{0,40000}?(?:Dropout|BatchNorm\\w*|\\.dropout\\(|torchvision\\.models|from_pretrained\\(|timm\\.create_model)",
+      "match": "\\bwith\\s+torch\\.(?:no_grad|inference_mode)\\(\\)",
+      "unless": "\\.eval\\(\\)|\\.train\\(\\s*(?:False|mode\\s*=\\s*False)\\s*\\)|lightning|Trainer\\(|\\bAccelerator\\(",
+      "message": "Inference under no_grad but the model never switches to eval(): dropout stays active and batch-norm uses batch stats, so predictions are noisy and wrong.",
+      "fix": "Call model.eval() before validation/inference (and model.train() before the next training epoch).",
+      "see": "pytorch-training.md",
+      "examples": {
+        "path": "src/predict.py",
+        "bad": "import torch\nnet = nn.Sequential(nn.Linear(8, 8), nn.Dropout(0.2))\nloss.backward()\nopt.step()\nwith torch.no_grad():\n    logits = net(val_batch)",
+        "good": "import torch\nnet = nn.Sequential(nn.Linear(8, 8), nn.Dropout(0.2))\nloss.backward()\nopt.step()\nnet.eval()\nwith torch.no_grad():\n    logits = net(val_batch)"
+      }
+    },
+    {
+      "id": "backward-without-zero-grad",
+      "severity": "medium",
+      "files": "\\.(py|ipynb)$",
+      "when": "import torch",
+      "match": "\\b\\w*loss\\w*\\.backward\\(",
+      "unless": "zero_grad|set_to_none|lightning|Trainer\\(|accelerator\\.backward",
+      "message": "loss.backward() with no zero_grad anywhere: gradients accumulate across steps, so updates grow and training diverges.",
+      "fix": "Call optimizer.zero_grad(set_to_none=True) once per optimizer step (accumulate on purpose only with an explicit step counter).",
+      "see": "pytorch-training.md",
+      "examples": {
+        "path": "train/loop.py",
+        "bad": "import torch\nfor x, y in loader:\n    loss = crit(model(x), y)\n    loss.backward()\n    opt.step()",
+        "good": "import torch\nfor x, y in loader:\n    opt.zero_grad(set_to_none=True)\n    loss = crit(model(x), y)\n    loss.backward()\n    opt.step()"
+      }
+    },
+    {
+      "id": "hardcoded-cuda-device",
+      "severity": "low",
+      "files": "\\.(py|ipynb)$",
+      "when": "import torch[\\s\\S]{0,20000}?(?:\\.backward\\(|DataLoader\\()",
+      "match": "\\.cuda\\(\\)|\\bdevice\\s*=\\s*(?:torch\\.device\\()?['\"]cuda(?::\\d)?['\"]|\\.to\\(\\s*['\"]cuda(?::\\d)?['\"]\\s*\\)",
+      "unless": "cuda\\.is_available\\(\\)|accelerator|\\bget_device\\(",
+      "message": "Device hard-coded to CUDA: the script crashes on CPU machines, Macs (mps) and the sandbox instead of running a smoke test.",
+      "fix": "Pick once: device = 'cuda' if torch.cuda.is_available() else ('mps' if torch.backends.mps.is_available() else 'cpu'); pass it everywhere.",
+      "see": "pytorch-training.md",
+      "examples": {
+        "path": "train/main.py",
+        "bad": "import torch\nmodel = Net().to('cuda')\nloader = DataLoader(ds, batch_size=32)",
+        "good": "import torch\ndevice = 'cuda' if torch.cuda.is_available() else 'cpu'\nmodel = Net().to(device)\nloader = DataLoader(ds, batch_size=32)"
+      }
+    },
+    {
+      "id": "fit-on-test-split",
+      "severity": "high",
+      "files": "\\.(py|ipynb)$",
+      "match": "\\.fit(?:_transform|_resample)?\\(\\s*(?:X_test|x_test|X_val|x_val|X_valid|test_df|df_test|test_X|X_holdout)\\b",
+      "message": "A transformer or model is fitted on the test/validation split: its statistics leak into evaluation and the reported score is optimistic.",
+      "fix": "Fit on the training split only (ideally inside a Pipeline) and call .transform()/.predict() on test/validation data.",
+      "see": "tabular-modeling.md",
+      "examples": {
+        "path": "train/features.py",
+        "bad": "scaler = StandardScaler()\nX_train_s = scaler.fit_transform(X_train)\nX_test_s = scaler.fit_transform(X_test)\n",
+        "good": "scaler = StandardScaler()\nX_train_s = scaler.fit_transform(X_train)\nX_test_s = scaler.transform(X_test)\n"
+      }
+    },
+    {
+      "id": "early-stopping-on-test-set",
+      "severity": "medium",
+      "files": "\\.(py|ipynb)$",
+      "when": "lightgbm|xgboost|catboost|lgb\\.|xgb\\.",
+      "match": "eval_set\\s*=\\s*\\[[^\\]\\n]{0,120}\\(\\s*X_test\\b|valid_sets\\s*=\\s*\\[[^\\]\\n]{0,120}\\b(?:dtest|test_data|test_set)\\b",
+      "message": "Early stopping (or eval monitoring) uses the test set: the number of trees is tuned on test data, so the final test score is optimistic.",
+      "fix": "Split a validation set from the training data for eval_set/valid_sets; keep X_test for one final report.",
+      "see": "tabular-modeling.md",
+      "examples": {
+        "path": "train/gbm.py",
+        "bad": "import lightgbm as lgb\nmodel = lgb.LGBMClassifier(n_estimators=5000)\nmodel.fit(X_train, y_train, eval_set=[(X_test, y_test)], callbacks=[lgb.early_stopping(100)])\n",
+        "good": "import lightgbm as lgb\nX_tr, X_va, y_tr, y_va = train_test_split(X_train, y_train, test_size=0.2, stratify=y_train, random_state=0)\nmodel = lgb.LGBMClassifier(n_estimators=5000)\nmodel.fit(X_tr, y_tr, eval_set=[(X_va, y_va)], callbacks=[lgb.early_stopping(100)])\n"
+      }
+    },
+    {
+      "id": "sklearn-110-deprecated-api",
+      "severity": "low",
+      "files": "\\.(py|ipynb)$",
+      "match": "from sklearn\\.experimental import (?:enable_hist_gradient_boosting|enable_iterative_imputer)|solver\\s*=\\s*['\\\"]liblinear['\\\"]",
+      "message": "scikit-learn 1.10 deprecations: experimental HGB/IterativeImputer imports (no-op, warn) and solver=\"liblinear\" (removed in 1.12).",
+      "fix": "Import HistGradientBoosting*/IterativeImputer normally; drop solver=\"liblinear\" (default \"auto\": lbfgs or newton-cd) and move C to alpha=1/C.",
+      "see": "tabular-modeling.md",
+      "examples": {
+        "path": "models/baseline.py",
+        "bad": "from sklearn.experimental import enable_hist_gradient_boosting\nfrom sklearn.linear_model import LogisticRegression\nclf = LogisticRegression(solver='liblinear', penalty='l1')\n",
+        "good": "from sklearn.ensemble import HistGradientBoostingClassifier\nfrom sklearn.linear_model import LogisticRegression\nclf = LogisticRegression(l1_ratio=1.0)\n"
+      }
+    },
+    {
+      "id": "torchscript-removed-2-16",
+      "severity": "medium",
+      "files": "\\.(py|ipynb)$",
+      "when": "import torch",
+      "match": "\\btorch\\.jit\\.(?:script|trace|trace_module|save|load|freeze)\\(|@torch\\.jit\\.script\\b",
+      "unless": "torch\\s*[<=]=?\\s*2\\.(?:[0-9]|1[0-5])\\b",
+      "message": "TorchScript (torch.jit.script/trace/save/load) was removed in PyTorch 2.16: these calls raise and torch.load refuses TorchScript archives.",
+      "fix": "Export with torch.export.export(model, args) + torch.export.save (AOTInductor for C++ serving), ONNX (dynamo=True) or ExecuTorch; or pin torch<2.16 explicitly.",
+      "see": "pytorch-training.md",
+      "examples": {
+        "path": "export/to_prod.py",
+        "bad": "import torch\nscripted = torch.jit.trace(model.eval(), example)\ntorch.jit.save(scripted, \"model.pt\")",
+        "good": "import torch\nep = torch.export.export(model.eval(), (example,))\ntorch.export.save(ep, \"model.pt2\")"
+      }
+    }
+  ]
+}

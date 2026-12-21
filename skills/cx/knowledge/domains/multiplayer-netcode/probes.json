@@ -1,0 +1,167 @@
+{
+  "domain": "multiplayer-netcode",
+  "probes": [
+    {
+      "id": "godot-any-peer-rpc-no-sender-check",
+      "severity": "high",
+      "files": "\\.gd$",
+      "match": "@rpc\\([^)\\n]{0,80}[\"']any_peer[\"']",
+      "unless": "get_remote_sender_id\\(",
+      "message": "An any_peer RPC changes state without reading the caller: any client can call it for any player and edit health, items or positions.",
+      "fix": "Inside the RPC read multiplayer.get_remote_sender_id(), check it owns the node or may do the action, validate arguments and rate, then apply.",
+      "see": "frameworks-2026.md",
+      "examples": {
+        "path": "player/player.gd",
+        "bad": "@rpc(\"any_peer\", \"call_local\")\nfunc take_damage(amount: int) -> void:\n\thealth -= amount",
+        "good": "@rpc(\"any_peer\", \"call_local\")\nfunc request_fire(aim: Vector3) -> void:\n\tvar sender := multiplayer.get_remote_sender_id()\n\tif sender != get_multiplayer_authority():\n\t\treturn\n\tserver_fire(sender, aim.normalized())"
+      }
+    },
+    {
+      "id": "godot-reliable-rpc-for-stream",
+      "severity": "medium",
+      "files": "\\.gd$",
+      "match": "@rpc(\\((?![^)\\n]{0,120}unreliable)[^)\\n]{0,120}\\))?[ \\t]*\\n[ \\t]*func[ \\t]+\\w*(sync_|update_|send_)(position|pos|transform|state|input|rotation)\\w*\\(",
+      "message": "Per-frame position/input stream sent over a reliable RPC (the default): one lost packet stalls every later update and players freeze then teleport.",
+      "fix": "Use @rpc(\"any_peer\" or \"authority\", \"unreliable_ordered\") for streams, send the latest state or last few inputs each tick; keep reliable for events.",
+      "see": "bandwidth-and-serialization.md",
+      "examples": {
+        "path": "net/sync.gd",
+        "bad": "@rpc(\"any_peer\")\nfunc sync_position(pos: Vector3) -> void:\n\tpass",
+        "good": "@rpc(\"any_peer\", \"unreliable_ordered\")\nfunc send_input(seq: int, axes: Vector2) -> void:\n\tpass"
+      }
+    },
+    {
+      "id": "ngo-serverrpc-any-client-no-sender",
+      "severity": "high",
+      "files": "\\.cs$",
+      "match": "RequireOwnership\\s*=\\s*false|\\[Rpc\\(\\s*SendTo\\.Server\\b(?![^\\]\\n]{0,160}(?:InvokePermission\\s*=\\s*RpcInvokePermission\\.(?:Owner|Server)\\b|RequireOwnership\\s*=\\s*true))[^\\]\\n]{0,160}\\][ \\t]*\\r?\\n(?![^\\n(]{0,120}(?:Ping|Pong|Heartbeat|Rtt)\\w{0,20}\\()",
+      "unless": "SenderClientId",
+      "message": "Server RPC any client may call (NGO [Rpc] defaults to InvokePermission.Everyone; RequireOwnership=false) with no sender check: clients act for others.",
+      "fix": "Set InvokePermission = RpcInvokePermission.Owner, or read rpcParams.Receive.SenderClientId and check it owns the object before changing state.",
+      "see": "frameworks-2026.md",
+      "examples": {
+        "path": "Assets/Scripts/Net/PlayerInput.cs",
+        "bad": "using Unity.Netcode;\npublic class PlayerInput : NetworkBehaviour {\n  [Rpc(SendTo.Server)]\n  public void MoveRpc(Vector3 dir) { body.Move(dir); }\n}",
+        "good": "using Unity.Netcode;\npublic class PlayerInput : NetworkBehaviour {\n  [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]\n  public void MoveRpc(Vector3 dir) { body.Move(Vector3.ClampMagnitude(dir, 1f)); }\n}"
+      },
+      "when": "Unity\\.Netcode"
+    },
+    {
+      "id": "ngo-owner-writes-gameplay-var",
+      "severity": "high",
+      "files": "\\.cs$",
+      "match": "NetworkVariable<[^>\\n]{1,40}>\\s+\\w*(health|hp|score|gold|coins|ammo|money|currency|xp|kills)\\w*\\s*=\\s*new[^;\\n]{0,160}NetworkVariableWritePermission\\.Owner",
+      "flags": "i",
+      "message": "Gameplay value (health, score, ammo, currency) is writable by the owning client: a modified client sets any value it likes.",
+      "fix": "Keep write permission Server (the default); clients send an RPC with intent and the server changes the value after validation.",
+      "see": "frameworks-2026.md",
+      "examples": {
+        "path": "Assets/Scripts/PlayerStats.cs",
+        "bad": "public NetworkVariable<int> Health = new NetworkVariable<int>(100, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);",
+        "good": "public NetworkVariable<int> Health = new NetworkVariable<int>(100, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);"
+      }
+    },
+    {
+      "id": "mirror-command-any-client-no-sender",
+      "severity": "high",
+      "files": "\\.cs$",
+      "match": "\\[Command\\(\\s*requiresAuthority\\s*=\\s*false\\s*\\)\\][ \\t]*(?://[^\\n]{0,120})?\\r?\\n[ \\t]*(?:(?:public|private|protected|internal|override|virtual)\\s+){0,3}void\\s+\\w+\\((?![^)\\n]{0,240}NetworkConnection(?:ToClient)?\\s+\\w+)[^)\\n]{0,240}\\)",
+      "message": "Mirror Command callable by any client without a sender parameter: the server cannot tell who acted, so any player can trigger it for others.",
+      "fix": "Add a NetworkConnectionToClient sender = null parameter (Mirror fills it), check sender.identity owns or may use the object, then apply.",
+      "see": "frameworks-2026.md",
+      "examples": {
+        "path": "Assets/Scripts/Chest.cs",
+        "bad": "[Command(requiresAuthority = false)]\nvoid CmdOpen() { opened = true; GiveLoot(); }",
+        "good": "[Command(requiresAuthority = false)]\nvoid CmdOpen(NetworkConnectionToClient sender = null) {\n  if (!InReach(sender.identity)) return;\n  opened = true; GiveLoot(sender);\n}"
+      }
+    },
+    {
+      "id": "client-position-applied-from-message",
+      "severity": "high",
+      "files": "\\.(m?[jt]s)$",
+      "match": "(?:onMessage\\(\\s*['\"`]\\w+['\"`]\\s*,\\s*(?:async\\s+)?\\(?\\s*\\w+\\s*,\\s*(\\w+)\\s*\\)?\\s*=>[\\s\\S]{0,300}?\\.(?:x|y|z|position|pos|rotation)\\s*=\\s*\\1\\.(?:x|y|z|position|pos|rotation)\\b|\\bsocket\\.on\\(\\s*['\"`]\\w+['\"`]\\s*,\\s*(?:async\\s+)?\\(?\\s*(\\w+)\\s*\\)?\\s*=>[\\s\\S]{0,300}?\\.(?:x|y|z|position|pos|rotation)\\s*=\\s*\\2\\.(?:x|y|z|position|pos|rotation)\\b)",
+      "message": "Server copies a position from a client message into state: client-authoritative movement allows speed hacks and teleports.",
+      "fix": "Treat the message as input (axes, buttons, seq), clamp it, buffer it per tick and move the entity in the fixed server step with the shared step().",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "server/rooms/GameRoom.ts",
+        "bad": "this.onMessage('move', (client, msg) => {\n  const p = this.state.players.get(client.sessionId);\n  p.x = msg.x; p.y = msg.y;\n});",
+        "good": "this.onMessage('input', (client, msg) => {\n  const p = this.state.players.get(client.sessionId);\n  p.inputs.push({ seq: msg.seq, ax: clamp(msg.ax, -1, 1), ay: clamp(msg.ay, -1, 1) });\n});"
+      },
+      "when": "onMessage\\(\\s*['\"`]\\w+['\"`]\\s*,\\s*(?:async\\s+)?\\(?\\s*\\w+\\s*,|\\bio\\.on\\(\\s*['\"`]connection|from ['\"]socket\\.io['\"]|require\\(['\"]socket\\.io['\"]\\)"
+    },
+    {
+      "id": "rewind-to-client-time-unclamped",
+      "severity": "high",
+      "files": "\\.(m?[jt]s|cs|gd|cpp|go|rs)$",
+      "match": "\\b(rewind\\w*|lagCompensat\\w*|history\\.at|historyAt|getHistory\\w*|stateAt|posesAt)\\(\\s*\\w*(msg|message|cmd|packet|data|input|payload)\\w*\\.(tick|time|timestamp|t|renderTick|clientTime)\\b",
+      "flags": "i",
+      "unless": "clamp|Math\\.min|Math\\.max|maxRewind|MAX_REWIND|max_rewind|Mathf\\.Clamp",
+      "message": "Lag compensation rewinds to a client-supplied tick/time without a bound: backtrack and lag-switch cheats rewind as far as they like.",
+      "fix": "Clamp the client tick to [now - maxRewind, now] and check it against the server's RTT estimate for that client before the hit test.",
+      "see": "prediction-and-lag-compensation.md",
+      "examples": {
+        "path": "server/combat.ts",
+        "bad": "const poses = history.at(cmd.renderTick);\nconst hit = raycast(cmd.origin, cmd.dir, poses);",
+        "good": "const t = clamp(cmd.renderTick, tick - MAX_REWIND_TICKS, tick);\nconst poses = history.at(t);"
+      }
+    },
+    {
+      "id": "nondeterministic-random-in-lockstep",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s|cs)$",
+      "when": "\\b(?:lockstep|Lockstep|LOCKSTEP|ggpo|GGPO|ggrs|GGRS|P2PSession|SyncTestSession|rollbackNetcode|RollbackNetcode|rollback_netcode|deterministic (?:lockstep|rollback|simulation)|DeterministicSimulation|rollback[-_ ]?(?:sim|session|frames?))\\b",
+      "match": "\\bMath\\.random\\(\\)|\\bUnityEngine\\.Random\\.|\\bRandom\\.(Range|value)\\b|\\bDate\\.now\\(\\)|\\bTime\\.(time|deltaTime)\\b",
+      "message": "Lockstep/rollback code uses a global random source or wall clock: peers simulate different worlds and the match desyncs.",
+      "fix": "Use a seeded PRNG stored in the simulation state (saved and restored with it), and the fixed tick number instead of wall time.",
+      "see": "prediction-and-lag-compensation.md",
+      "examples": {
+        "path": "src/sim/rollback-sim.ts",
+        "bad": "// deterministic rollback step\nexport function step(s: Sim) { if (Math.random() < 0.1) spawnCrate(s); }",
+        "good": "// deterministic rollback step\nexport function step(s: Sim) { if (nextRand(s.rng) < 0.1) spawnCrate(s); }"
+      }
+    },
+    {
+      "id": "json-whole-state-per-tick",
+      "severity": "low",
+      "files": "\\.(m?[jt]s)$",
+      "match": "setInterval\\([\\s\\S]{0,300}?\\b(broadcast|send|emit)\\(\\s*(['\"`]\\w+['\"`]\\s*,\\s*)?JSON\\.stringify\\(\\s*(this\\.)?(state|world|gameState|players|entities)\\s*\\)",
+      "message": "Whole game state is JSON-encoded and sent to everyone every tick: bandwidth grows with players squared and mobile clients fall behind.",
+      "fix": "Send per-client snapshots: only relevant entities, quantized and delta-encoded against the last acked snapshot (or use @colyseus/schema/StateView).",
+      "see": "bandwidth-and-serialization.md",
+      "examples": {
+        "path": "server/loop.js",
+        "bad": "setInterval(() => {\n  tickWorld();\n  io.emit('state', JSON.stringify(state));\n}, 33);",
+        "good": "setInterval(() => {\n  tickWorld();\n  for (const c of clients) c.send(encodeSnapshot(c, relevantTo(c), c.lastAckedSnapshot));\n}, 33);"
+      }
+    },
+    {
+      "id": "unreal-server-rpc-sets-outcome",
+      "severity": "high",
+      "files": "\\.(h|cpp)$",
+      "match": "UFUNCTION\\([^)\\n]{0,120}\\bServer\\b[^)\\n]{0,120}\\)[ \\t]*\\r?\\n[ \\t]*(?:virtual\\s+)?void\\s+Server_?(?:Set|Add|Give|Grant|Apply|Report)\\w{0,30}(?:Health|HP|Score|Gold|Coins|Money|Currency|XP|Ammo|Damage|Kill|Location|Position|Transform|Hit)\\w{0,30}\\(",
+      "message": "Unreal Server RPC lets the client set an outcome (health, score, currency, hit, position): a modified client sends any value it likes.",
+      "fix": "Send intent (ServerFire(aim), ServerMove(input)); compute damage, score and movement on the server; validate rate and range.",
+      "see": "frameworks-2026.md",
+      "examples": {
+        "path": "Source/Game/Public/ShooterCharacter.h",
+        "bad": "UFUNCTION(Server, Reliable)\nvoid ServerApplyDamage(AActor* Target, float Amount);",
+        "good": "UFUNCTION(Server, Reliable)\nvoid ServerFire(FVector_NetQuantize AimDir, int32 ClientTick);"
+      }
+    },
+    {
+      "id": "unreal-reliable-rpc-for-stream",
+      "severity": "medium",
+      "files": "\\.(h|cpp)$",
+      "match": "UFUNCTION\\((?=[^)\\n]{0,160}\\b(?:Server|NetMulticast|Client)\\b)(?=[^)\\n]{0,160}\\bReliable\\b)[^)\\n]{0,160}\\)[ \\t]*\\r?\\n[ \\t]*(?:virtual\\s+)?void\\s+\\w{0,30}(?:Update|Sync|Send|Replicate)\\w{0,20}(?:Position|Location|Transform|Rotation|Movement|Input|Aim|Velocity)\\w{0,20}\\(",
+      "message": "Per-tick movement/input sent as a Reliable RPC: under loss the reliable queue stalls and can overflow, disconnecting the client.",
+      "fix": "Use Unreliable RPCs (or replicated properties / CharacterMovement) for streams; keep Reliable for rare events like spawn, purchase, chat.",
+      "see": "frameworks-2026.md",
+      "examples": {
+        "path": "Source/Game/Private/TankPawn.cpp",
+        "bad": "UFUNCTION(Server, Reliable)\nvoid ServerUpdateMovement(FVector Location, FRotator Rotation);",
+        "good": "UFUNCTION(Server, Unreliable)\nvoid ServerSendMoveInput(FVector2D Axis, int32 Seq);"
+      }
+    }
+  ]
+}

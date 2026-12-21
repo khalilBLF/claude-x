@@ -1,0 +1,162 @@
+{
+  "domain": "performance",
+  "probes": [
+    {
+      "id": "await-query-in-loop",
+      "severity": "medium",
+      "files": "^(?!(?:.*/)?(?:migrations?|seeds?|seeders|fixtures|__fixtures__|scripts|commands|test-utils|__tests__|tests?)/)(?!.*(?:^|/)seed[\\w.-]*\\.).*\\.(m?[jt]sx?)$",
+      "match": "\\bfor\\s*\\(\\s*(const|let|var)\\s+[^;)]{1,80}\\s+of\\s+[^)]{1,120}\\)\\s*\\{[^{}]{0,300}?\\bawait\\s+[\\w.$]{0,60}\\.(query|\\$queryRaw|\\$executeRaw|execute|count|aggregate)[(\\x60]",
+      "unless": "DataLoader|dataloader",
+      "message": "A database call is awaited inside a loop: one round trip per row (N+1), so latency grows linearly with the list.",
+      "fix": "Fetch all rows in one query (WHERE id = ANY($1) / IN, include or join) or batch with DataLoader; use Promise.all with a concurrency cap when calls must stay separate.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "src/orders/list.ts",
+        "bad": "for (const o of orders) {\n  const rows = await pool.query('select * from users where id = $1', [o.userId]);\n  o.user = rows.rows[0];\n}",
+        "good": "const { rows } = await pool.query('select * from users where id = any($1)', [orders.map((o) => o.userId)]);\nconst byId = new Map(rows.map((u) => [u.id, u]));\nfor (const o of orders) o.user = byId.get(o.userId);"
+      }
+    },
+    {
+      "id": "django-query-in-loop",
+      "severity": "medium",
+      "files": "^(?!(?:.*/)?(?:migrations?|seeds?|seeders|fixtures|__fixtures__|scripts|commands|test-utils|__tests__|tests?)/)(?!.*(?:^|/)seed[\\w.-]*\\.).*\\.py$",
+      "match": "^([ \\t]*)for\\s+(?!\\w*(?:batch|chunk))\\w+\\s+in\\s+(?![\\(\\[]|[\\w.]*(?:batch|chunk))[^\\n]{1,120}:[ \\t]*\\n(?:(?:\\1[ \\t][^\\n]{0,200})?\\n){0,6}?\\1[ \\t][^\\n]{0,200}\\.objects\\.(get|filter|exclude|count)\\(",
+      "message": "ORM query inside a for loop: one query per item (N+1); 1000 rows means 1000 round trips.",
+      "fix": "Query once outside the loop (filter(id__in=...), in_bulk, select_related or prefetch_related) and look rows up in a dict.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "shop/views.py",
+        "bad": "for order in orders:\n    customer = Customer.objects.get(id=order.customer_id)\n    rows.append((order, customer))",
+        "good": "customers = Customer.objects.in_bulk([o.customer_id for o in orders])\nfor order in orders:\n    rows.append((order, customers[order.customer_id]))"
+      }
+    },
+    {
+      "id": "sync-blocking-in-handler",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s)$",
+      "match": "\\b(app|router|fastify|server)\\.(get|post|put|patch|delete|all|route)\\([\\s\\S]{0,400}?\\b(pbkdf2Sync|scryptSync|hashSync|compareSync|execSync|spawnSync|execFileSync|inflateSync|deflateSync|gunzipSync|gzipSync|readFileSync)\\(",
+      "message": "Synchronous CPU or I/O call inside a request handler blocks the single event loop: every other request waits while it runs.",
+      "fix": "Use the async variant (crypto.scrypt, bcrypt.hash, fs.promises, execFile promisified), read files once at startup, or move CPU work to worker_threads.",
+      "see": "capacity-and-tail-latency.md",
+      "examples": {
+        "path": "src/routes/auth.ts",
+        "bad": "router.post('/login', (req, res) => {\n  const ok = bcrypt.compareSync(req.body.password, user.hash);\n  res.json({ ok });\n});",
+        "good": "router.post('/login', async (req, res) => {\n  const ok = await bcrypt.compare(req.body.password, user.hash);\n  res.json({ ok });\n});"
+      }
+    },
+    {
+      "id": "lazy-image-with-high-priority",
+      "severity": "medium",
+      "files": "\\.(html?|[jt]sx|vue|svelte|astro)$",
+      "flags": "i",
+      "match": "<img\\b[^>]{0,400}?(loading=[\"']lazy[\"'][^>]{0,400}?fetchpriority=[\"']high[\"']|fetchpriority=[\"']high[\"'][^>]{0,400}?loading=[\"']lazy[\"'])",
+      "message": "Image marked both fetchpriority=high and loading=lazy: the browser waits for layout before fetching it, so the LCP image arrives late.",
+      "fix": "Remove loading=\"lazy\" from the hero/LCP image (keep fetchpriority=\"high\", width and height); lazy-load only below-the-fold images.",
+      "see": "web-vitals.md",
+      "examples": {
+        "path": "src/components/Hero.tsx",
+        "bad": "<img src={hero} alt=\"\" loading=\"lazy\" fetchpriority=\"high\" width={1200} height={600} />",
+        "good": "<img src={hero} alt=\"\" fetchpriority=\"high\" width={1200} height={600} />"
+      }
+    },
+    {
+      "id": "render-blocking-head-script",
+      "severity": "medium",
+      "files": "^(?!(?:.*/)?(?:docs?|_static|examples?|demos?|test|tests|e2e|fixtures|__fixtures__)/)(?!.*(?:^|/)(?:smoke|test)[\\w-]*\\.html?$).*\\.(html?|astro|hbs|njk|liquid|ejs|erb|twig|php)$",
+      "match": "<head\\b(?:(?!</head>)[\\s\\S]){0,4000}?<script\\b(?![^>]{0,300}\\b(?:async|defer)\\b)(?![^>]{0,300}type=[\"']?module)[^>]{0,300}\\bsrc=",
+      "message": "External <script src> in <head> without defer/async blocks HTML parsing until it downloads and runs: first paint and LCP slip by a full round trip or more.",
+      "fix": "Add defer (keeps order, runs after parsing) or async for independent scripts, or type=\"module\"; move non-critical third-party tags after load.",
+      "see": "web-vitals.md",
+      "examples": {
+        "path": "public/index.html",
+        "bad": "<!doctype html>\n<html><head>\n  <title>Shop</title>\n  <script src=\"/js/vendor.js\"></script>\n</head><body></body></html>",
+        "good": "<!doctype html>\n<html><head>\n  <title>Shop</title>\n  <script defer src=\"/js/vendor.js\"></script>\n</head><body></body></html>"
+      }
+    },
+    {
+      "id": "google-fonts-without-display",
+      "severity": "low",
+      "files": "^(?!.*(?:e-?mail|newsletter)[\\w-]*/).*\\.(html?|css|scss|astro|vue|svelte|[jt]sx)$",
+      "match": "^(?![ \\t]*(?:/\\*|\\*|//|<!--))[^\\n]{0,300}?fonts\\.googleapis\\.com/css2?\\?(?![^\"\\'\\s)]{0,400}display=)[^\"\\'\\s)]{0,400}",
+      "message": "Google Fonts URL without a display parameter: text can stay invisible while the font loads (FOIT), hurting LCP and perceived speed on slow 4G.",
+      "fix": "Append &display=swap (or optional for body text with metric-compatible fallbacks); better, self-host the font files and preload the one used above the fold.",
+      "see": "web-vitals.md",
+      "examples": {
+        "path": "src/styles/global.css",
+        "bad": "@import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;700');\nbody { font-family: 'Cairo', sans-serif; }",
+        "good": "@import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;700&display=swap');\nbody { font-family: 'Cairo', sans-serif; }"
+      }
+    },
+    {
+      "id": "unload-listener",
+      "severity": "medium",
+      "files": "^(?!(?:.*/)?(?:vendor|dist|node_modules)/).*\\.(m?[jt]sx?|html?|vue|svelte|astro)$",
+      "match": "\\baddEventListener\\(\\s*['\"]unload['\"]|\\bwindow\\.onunload\\s*=|<body\\b[^>]{0,200}\\bonunload=",
+      "message": "unload listener: desktop Firefox then skips the back/forward cache and Chrome no longer fires unload, so back navigations reload and the code may not run.",
+      "fix": "Use pagehide (or visibilitychange for analytics beacons with navigator.sendBeacon); block legacy unload handlers with Permissions-Policy: unload=().",
+      "see": "web-vitals.md",
+      "examples": {
+        "path": "src/analytics.ts",
+        "bad": "window.addEventListener('unload', () => {\n  navigator.sendBeacon('/a', JSON.stringify(stats));\n});",
+        "good": "document.addEventListener('visibilitychange', () => {\n  if (document.visibilityState === 'hidden') navigator.sendBeacon('/a', JSON.stringify(stats));\n});"
+      }
+    },
+    {
+      "id": "heavy-client-import",
+      "severity": "low",
+      "files": "^(?!(?:.*/)?(?:server|api|scripts|test|tests|__tests__)/).*\\.(jsx|tsx|vue|svelte|astro)$|(?:^|/)(?:components|pages|app|client|frontend|ui)/.*\\.(m?[jt]s)$",
+      "match": "^[ \\t]*import\\s+(?:\\*\\s+as\\s+\\w+|\\w+|\\{[^}\\n]{0,200}\\})\\s+from\\s+['\"](?:lodash|moment)['\"]|\\brequire\\(\\s*['\"](?:lodash|moment)['\"]\\s*\\)",
+      "message": "Whole lodash (CommonJS, not tree-shaken) or moment in client code adds tens of KB for a few helpers, slowing load and INP on low-end phones.",
+      "fix": "Import per method (lodash-es or lodash/debounce) or use native code; replace moment with Intl.DateTimeFormat, date-fns or Temporal; check the chunk size with the bundle report.",
+      "see": "web-vitals.md",
+      "examples": {
+        "path": "src/components/SearchBox.tsx",
+        "bad": "import _ from 'lodash';\nimport moment from 'moment';\nexport const onType = _.debounce(search, 300);\nexport const day = (d) => moment(d).format('YYYY-MM-DD');",
+        "good": "import debounce from 'lodash-es/debounce';\nexport const onType = debounce(search, 300);\nexport const day = (d) => new Intl.DateTimeFormat('en-CA').format(d);"
+      }
+    },
+    {
+      "id": "public-cache-on-user-response",
+      "severity": "high",
+      "files": "\\.(m?[jt]s)$",
+      "when": "req\\.user|req\\.session|session\\.user|currentUser|getServerSession|res\\.locals\\.user",
+      "match": "\\.(set|setHeader|header)\\(\\s*['\"]Cache-Control['\"]\\s*,\\s*['\"][^'\"]{0,40}\\bpublic\\b",
+      "message": "Cache-Control: public in a file that serves per-user data: a CDN or proxy can store one user's response and serve it to others.",
+      "fix": "Send private, no-store (or private, max-age=N) on personalised responses; keep public only on routes that never read the user or session.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "src/routes/account.ts",
+        "bad": "router.get('/me', (req, res) => {\n  res.set('Cache-Control', 'public, max-age=300');\n  res.json(req.user);\n});",
+        "good": "router.get('/me', (req, res) => {\n  res.set('Cache-Control', 'private, no-store');\n  res.json(req.user);\n});"
+      }
+    },
+    {
+      "id": "json-deep-clone",
+      "severity": "low",
+      "files": "\\.(m?[jt]sx?)$",
+      "match": "JSON\\.parse\\(\\s*JSON\\.stringify\\(",
+      "message": "Deep clone through JSON: serialises the whole object twice (slow on large state), drops undefined, Map and Set, and turns Dates into strings.",
+      "fix": "Use structuredClone(value) (Node 17+, all current browsers), or avoid the copy with immutable updates of only the changed path.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "src/store/cart.ts",
+        "bad": "const next = JSON.parse(JSON.stringify(state));",
+        "good": "const next = structuredClone(state);"
+      }
+    },
+    {
+      "id": "go-regexp-compiled-per-call",
+      "severity": "low",
+      "files": "\\.go$",
+      "match": "^([ \\t]*)for\\b[^\\n]{0,160}\\{[ \\t]*\\n(?:\\1[ \\t][^\\n]{0,200}\\n){0,12}?\\1[ \\t]+\\w+[ \\t]*:?=[ \\t]*regexp\\.(?:MustCompile|Compile)\\(|func[ \\t]*(?:\\([^)\\n]{0,60}\\)[ \\t]*)?\\w*\\([^)\\n]{0,120}http\\.ResponseWriter[^)\\n]{0,120}\\)[ \\t]*\\{(?:(?!\\nfunc\\b)[^\\n]{0,200}\\n){0,15}?[ \\t]+\\w+[ \\t]*:?=[ \\t]*regexp\\.(?:MustCompile|Compile)\\(",
+      "message": "regexp compiled inside a loop or HTTP handler: every iteration or request pays the compile cost and allocates, which shows up at the top of CPU profiles.",
+      "fix": "Compile once at package level (var orderID = regexp.MustCompile(`...`)) and reuse it; *regexp.Regexp is safe for concurrent use.",
+      "see": "profilers.md",
+      "examples": {
+        "path": "internal/api/orders.go",
+        "bad": "func (h *Handler) Find(w http.ResponseWriter, r *http.Request) {\n\tid := r.URL.Query().Get(\"id\")\n\tre := regexp.MustCompile(`^ORD-\\d{6}$`)\n\tif !re.MatchString(id) {\n\t\thttp.Error(w, \"bad id\", 400)\n\t}\n}",
+        "good": "var orderID = regexp.MustCompile(`^ORD-\\d{6}$`)\n\nfunc (h *Handler) Find(w http.ResponseWriter, r *http.Request) {\n\tif !orderID.MatchString(r.URL.Query().Get(\"id\")) {\n\t\thttp.Error(w, \"bad id\", 400)\n\t}\n}"
+      }
+    }
+  ]
+}

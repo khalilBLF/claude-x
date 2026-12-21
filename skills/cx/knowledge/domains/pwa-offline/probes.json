@@ -1,0 +1,183 @@
+{
+  "domain": "pwa-offline",
+  "probes": [
+    {
+      "id": "sw-skipwaiting-on-install",
+      "severity": "medium",
+      "files": "(^|/)((sw|service[-_]?worker|serwist)[\\w.-]*\\.(m?[jt]s)|(sw|service[-_]?worker)/[\\w./-]{1,80}\\.(m?[jt]s))$",
+      "match": "addEventListener\\(\\s*['\"]install['\"][\\s\\S]{0,300}?skipWaiting\\(\\s*\\)",
+      "unless": "unregister\\(|SKIP_WAITING",
+      "message": "The new service worker takes over open tabs immediately: pages keep old code, request chunks that no longer exist and break (ChunkLoadError).",
+      "fix": "Let the new worker wait, show an update prompt, call skipWaiting on a SKIP_WAITING message, and reload the page on controllerchange.",
+      "see": "service-worker-caching.md",
+      "examples": {
+        "path": "public/sw.js",
+        "bad": "self.addEventListener('install', (e) => {\n  e.waitUntil(precache());\n  self.skipWaiting();\n});",
+        "good": "self.addEventListener('install', (e) => { e.waitUntil(precache()); });\nself.addEventListener('message', (e) => { if (e.data?.type === 'SKIP_WAITING') self.skipWaiting(); });"
+      }
+    },
+    {
+      "id": "sw-respond-to-every-request",
+      "severity": "medium",
+      "files": "(^|/)((sw|service[-_]?worker|serwist)[\\w.-]*\\.(m?[jt]s)|(sw|service[-_]?worker)/[\\w./-]{1,80}\\.(m?[jt]s))$",
+      "match": "addEventListener\\(\\s*['\"]fetch['\"]\\s*,\\s*((async\\s*)?\\(?\\s*\\w+\\s*\\)?\\s*=>|(async\\s+)?function\\s*\\w*\\s*\\(\\s*\\w+\\s*\\))\\s*\\{?\\s*\\w+\\.respondWith\\(",
+      "unless": "\\.method\\b|\\.mode\\s*[!=]==|\\.destination\\b|url\\.origin|\\.pathname|registerRoute|Serwist|workbox",
+      "message": "The fetch handler answers every request: POSTs, auth redirects, SSE, uploads and third-party calls all go through cache logic and break or go stale.",
+      "fix": "Return early for non-GET, cross-origin and excluded paths, and call respondWith only for routes you own (or use Workbox/Serwist routes).",
+      "see": "service-worker-caching.md",
+      "examples": {
+        "path": "public/sw.js",
+        "bad": "self.addEventListener('fetch', (e) => {\n  e.respondWith(caches.match(e.request).then((r) => r || fetch(e.request)));\n});",
+        "good": "self.addEventListener('fetch', (e) => {\n  const url = new URL(e.request.url);\n  if (e.request.method !== 'GET' || url.origin !== location.origin || url.pathname.startsWith('/api/')) return;\n  e.respondWith(caches.match(e.request).then((r) => r || fetch(e.request)));\n});"
+      }
+    },
+    {
+      "id": "sw-cache-put-any-method",
+      "severity": "medium",
+      "files": "(^|/)((sw|service[-_]?worker|serwist)[\\w.-]*\\.(m?[jt]s)|(sw|service[-_]?worker)/[\\w./-]{1,80}\\.(m?[jt]s))$",
+      "match": "\\.put\\(\\s*(e|event|evt)\\.request\\b",
+      "unless": "\\.method\\s*(!==?|===?)\\s*['\"](GET|POST)['\"]|registerRoute",
+      "message": "Responses are written to Cache Storage for whatever request came in: non-GET requests throw on put, and per-user responses get cached.",
+      "fix": "Only cache GET requests for routes you intend to cache (check request.method and the path) and never cache responses marked private/no-store.",
+      "see": "service-worker-caching.md",
+      "examples": {
+        "path": "src/sw.ts",
+        "bad": "const res = await fetch(event.request);\nconst cache = await caches.open('rt');\nawait cache.put(event.request, res.clone());",
+        "good": "if (event.request.method !== 'GET') return fetch(event.request);\nconst res = await fetch(event.request);\nconst cache = await caches.open('rt');\nawait cache.put(event.request, res.clone());"
+      }
+    },
+    {
+      "id": "personal-api-cached-by-sw",
+      "severity": "high",
+      "files": "(^|/)((sw|service-?worker)[\\w.-]*|vite\\.config|next\\.config|workbox-config|serwist\\.config)\\.(m?[jt]s|cjs)$",
+      "match": "/api\\\\?/(me|users?|account|profile|orders|cart|session|checkout)\\b[^{}\\n]{0,200}?(CacheFirst|StaleWhileRevalidate)|(CacheFirst|StaleWhileRevalidate)[^{}\\n]{0,200}?/api\\\\?/(me|users?|account|profile|orders|cart|session|checkout)\\b",
+      "message": "Per-user API responses are served from the service worker cache: users see stale orders or carts, and data survives logout on shared devices.",
+      "fix": "Use NetworkOnly (or NetworkFirst with a per-user cache cleared on logout) for personal endpoints; keep cache-first strategies for public, versioned data.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "vite.config.ts",
+        "bad": "runtimeCaching: [{ urlPattern: /\\/api\\/orders/, handler: 'StaleWhileRevalidate' }]",
+        "good": "runtimeCaching: [{ urlPattern: /\\/api\\/orders/, handler: 'NetworkOnly' }, { urlPattern: /\\/api\\/catalog/, handler: 'StaleWhileRevalidate' }]"
+      }
+    },
+    {
+      "id": "cachefirst-without-expiration",
+      "severity": "medium",
+      "files": "(^|/)((sw|service-?worker)[\\w.-]*|vite\\.config|next\\.config|workbox-config)\\.(m?[jt]s|cjs)$",
+      "match": "new CacheFirst\\(|handler\\s*:\\s*['\"]CacheFirst['\"]",
+      "unless": "ExpirationPlugin|expiration\\s*:|maxEntries",
+      "message": "Cache-first runtime cache with no expiration grows until the origin hits its quota; then writes, including IndexedDB data, start failing.",
+      "fix": "Add expiration: ExpirationPlugin({ maxEntries, maxAgeSeconds, purgeOnQuotaError: true }) or expiration: { maxEntries, maxAgeSeconds } in the plugin config.",
+      "see": "service-worker-caching.md",
+      "examples": {
+        "path": "src/sw.ts",
+        "bad": "registerRoute(({ request }) => request.destination === 'image', new CacheFirst({ cacheName: 'img' }));",
+        "good": "registerRoute(({ request }) => request.destination === 'image', new CacheFirst({ cacheName: 'img', plugins: [new ExpirationPlugin({ maxEntries: 100, maxAgeSeconds: 2592000, purgeOnQuotaError: true })] }));"
+      }
+    },
+    {
+      "id": "sw-script-long-cached",
+      "severity": "medium",
+      "files": "(^|/)(vercel\\.json|netlify\\.toml|_headers|firebase\\.json|[\\w.-]*nginx[\\w.-]*\\.conf|staticwebapp\\.config\\.json)$",
+      "match": "sw\\.js[\\s\\S]{0,200}?(max-age=[1-9]\\d*|immutable)",
+      "flags": "i",
+      "message": "The service worker script is served with a long cache lifetime: fixes and kill switches reach users late, and a broken worker can stick.",
+      "fix": "Serve sw.js (and its imported scripts) with Cache-Control: no-cache, max-age=0; keep long immutable caching for hashed assets only.",
+      "see": "service-worker-caching.md",
+      "examples": {
+        "path": "vercel.json",
+        "bad": "{ \"headers\": [{ \"source\": \"/sw.js\", \"headers\": [{ \"key\": \"Cache-Control\", \"value\": \"public, max-age=31536000, immutable\" }] }] }",
+        "good": "{ \"headers\": [{ \"source\": \"/sw.js\", \"headers\": [{ \"key\": \"Cache-Control\", \"value\": \"no-cache, max-age=0\" }] }] }"
+      }
+    },
+    {
+      "id": "idb-await-network-in-transaction",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?)$",
+      "match": "\\.transaction\\([^)]{0,120}\\)(?:(?!\\.done|oncomplete)[\\s\\S]){0,300}?await\\s+fetch\\(",
+      "message": "An IndexedDB transaction stays open across a network await: it auto-commits while fetch runs, so later store calls throw TransactionInactiveError.",
+      "fix": "Finish the transaction (await tx.done), do the network call, then open a new transaction for the follow-up writes.",
+      "see": "offline-data-and-sync.md",
+      "examples": {
+        "path": "src/offline/sync.ts",
+        "bad": "const tx = db.transaction('outbox', 'readwrite');\nconst ops = await tx.store.getAll();\nawait fetch('/api/sync', { method: 'POST', body: JSON.stringify(ops) });\nawait tx.store.clear();",
+        "good": "const ops = await db.getAll('outbox');\nawait fetch('/api/sync', { method: 'POST', body: JSON.stringify(ops) });\nconst tx = db.transaction('outbox', 'readwrite');\nawait Promise.all(ops.map((o) => tx.store.delete(o.opId)));\nawait tx.done;"
+      }
+    },
+    {
+      "id": "notification-permission-on-load",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|vue|svelte)$",
+      "match": "(useEffect\\(\\s*\\(\\)\\s*=>\\s*\\{[^}]{0,200}|onMounted\\(\\s*(async\\s*)?\\(\\)\\s*=>\\s*\\{[^}]{0,200}|addEventListener\\(\\s*['\"](load|DOMContentLoaded)['\"][^}]{0,200})Notification\\.requestPermission\\(",
+      "message": "Notification permission is requested on page load: iOS ignores it without a user gesture and most users deny it, which is effectively permanent.",
+      "fix": "Ask from a click on an explicit 'Notify me' control after explaining the value; on iOS only after the app is installed to the Home Screen.",
+      "see": "install-push-and-ios.md",
+      "examples": {
+        "path": "src/App.tsx",
+        "bad": "useEffect(() => {\n  Notification.requestPermission().then(subscribe);\n}, []);",
+        "good": "<button onClick={async () => { if ((await Notification.requestPermission()) === 'granted') await subscribe(); }}>Notify me</button>"
+      }
+    },
+    {
+      "id": "manifest-without-id",
+      "severity": "low",
+      "files": "(^|/)([\\w.-]*manifest\\.(webmanifest|json)|[\\w.-]+\\.webmanifest)$",
+      "match": "\"start_url\"\\s*:",
+      "unless": "\"id\"\\s*:|manifest_version",
+      "message": "Web app manifest has no id: the app identity derives from start_url, so changing start_url later creates a second installed app.",
+      "fix": "Add a stable \"id\" (for example \"/\") before the first release and never change it.",
+      "see": "install-push-and-ios.md",
+      "examples": {
+        "path": "public/manifest.webmanifest",
+        "bad": "{ \"name\": \"Souk\", \"start_url\": \"/\", \"display\": \"standalone\" }",
+        "good": "{ \"id\": \"/\", \"name\": \"Souk\", \"start_url\": \"/\", \"display\": \"standalone\" }"
+      }
+    },
+    {
+      "id": "manifest-icons-incomplete",
+      "severity": "low",
+      "files": "(^|/)([\\w.-]*manifest\\.(webmanifest|json)|[\\w.-]+\\.webmanifest)$",
+      "when": "start_url",
+      "match": "\"icons\"\\s*:",
+      "unless": "512x512|manifest_version",
+      "message": "Manifest icons lack a 512x512 entry: Chromium will not offer installation and splash screens look blurry.",
+      "fix": "Provide 192x192 and 512x512 PNG icons plus a maskable 512x512 icon with the logo inside the safe zone.",
+      "see": "install-push-and-ios.md",
+      "examples": {
+        "path": "public/manifest.json",
+        "bad": "{ \"id\": \"/\", \"start_url\": \"/\", \"icons\": [{ \"src\": \"/i/192.png\", \"sizes\": \"192x192\", \"type\": \"image/png\" }] }",
+        "good": "{ \"id\": \"/\", \"start_url\": \"/\", \"icons\": [{ \"src\": \"/i/192.png\", \"sizes\": \"192x192\", \"type\": \"image/png\" }, { \"src\": \"/i/512.png\", \"sizes\": \"512x512\", \"type\": \"image/png\" }] }"
+      }
+    },
+    {
+      "id": "sw-registered-before-load",
+      "severity": "low",
+      "files": "\\.(m?[jt]sx?|vue|svelte|astro|html?)$",
+      "match": "^(?:if\\s*\\(\\s*['\"]serviceWorker['\"]\\s+in\\s+navigator\\s*\\)\\s*\\{?\\s*)?navigator\\.serviceWorker\\.register\\(",
+      "unless": "addEventListener\\(\\s*['\"]load['\"]|onload\\b|document\\.readyState|requestIdleCallback|useEffect|onMounted|onMount\\(|afterNextRender|DOMContentLoaded|registerSW|workbox-window|new Workbox",
+      "message": "Service worker registered at script start: its precache downloads compete with first paint and LCP on the very first visit.",
+      "fix": "Register after the load event (window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js'))) or let workbox-window/registerSW handle it.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/main.ts",
+        "bad": "if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js');",
+        "good": "if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js'));"
+      }
+    },
+    {
+      "id": "sw-caches-unchecked-response",
+      "severity": "medium",
+      "files": "(^|/)((sw|service[-_]?worker|serwist)[\\w.-]*\\.(m?[jt]s)|(sw|service[-_]?worker)/[\\w./-]{1,80}\\.(m?[jt]s))$",
+      "match": "=\\s*await\\s+fetch\\([^)]{0,80}\\);?\\s*\\n[^\\n]{0,200}\\n?[^\\n]{0,200}?\\.put\\(\\s*[\\w.]+\\s*,\\s*\\w+\\.clone\\(\\)\\s*\\)",
+      "unless": "\\.ok\\b|\\.status\\s*(===?|!==?|<|>)|response\\.type|res\\.type|CacheableResponsePlugin|cacheableResponse",
+      "message": "Network response cached without checking status: a 404, 500 or captive-portal page is stored and then served offline as if it were the real file.",
+      "fix": "Cache only if (res.ok) (and same-origin basic responses), or use CacheableResponsePlugin({ statuses: [200] }).",
+      "see": "service-worker-caching.md",
+      "examples": {
+        "path": "src/sw.ts",
+        "bad": "const res = await fetch(request);\nconst cache = await caches.open('rt');\nawait cache.put(request, res.clone());",
+        "good": "const res = await fetch(request);\nif (res.ok) {\n  const cache = await caches.open('rt');\n  await cache.put(request, res.clone());\n}"
+      }
+    }
+  ]
+}

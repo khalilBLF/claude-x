@@ -1,0 +1,190 @@
+{
+  "domain": "geospatial-maps",
+  "probes": [
+    {
+      "id": "geojson-lat-first",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|py|rb|go|php|kt|swift|dart)$",
+      "match": "[\"']?coordinates[\"']?\\s*:\\s*\\[\\s*[\\w.\\[\\]'\"]*?\\b(lat|latitude)\\b[\\]'\"]*\\s*,",
+      "flags": "i",
+      "message": "GeoJSON coordinates written as [lat, lng]: RFC 7946 order is [longitude, latitude], so every point lands somewhere else on the map.",
+      "fix": "Write coordinates: [lng, lat] and convert in one typed helper (toLngLat) at the boundary; add a fixture with a known city.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/geo/toGeoJson.ts",
+        "bad": "const f = { type: 'Feature', geometry: { type: 'Point', coordinates: [shop.lat, shop.lng] }, properties: {} };",
+        "good": "const f = { type: 'Feature', geometry: { type: 'Point', coordinates: [shop.lng, shop.lat] }, properties: {} };"
+      }
+    },
+    {
+      "id": "postgis-point-lat-first",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|py|rb|go|php|java|kt|cs|sql)$",
+      "match": "\\bST_(MakePoint|Point)\\(\\s*[\\w.$:%()]*?\\b(lat|latitude)\\b",
+      "flags": "i",
+      "message": "ST_MakePoint/ST_Point gets latitude first: PostGIS x is longitude, so stored points are mirrored and distances are wrong.",
+      "fix": "Call ST_MakePoint(lng, lat) (x = longitude, y = latitude) and name parameters lng/lat explicitly.",
+      "see": "postgis.md",
+      "examples": {
+        "path": "src/repo/shops.py",
+        "bad": "cur.execute(\"INSERT INTO shops(loc) VALUES (ST_SetSRID(ST_MakePoint(%(lat)s, %(lng)s), 4326))\", row)",
+        "good": "cur.execute(\"INSERT INTO shops(loc) VALUES (ST_SetSRID(ST_MakePoint(%(lng)s, %(lat)s), 4326))\", row)"
+      },
+      "unless": "ST_(Distance_Sphere|Distance_Spheroid|DWithin_Spheroid|Area_Spheroid)\\(\\s*ST_Point\\(\\s*[\\w.$:\"']*?\\b(lat|latitude)\\b"
+    },
+    {
+      "id": "python-point-lat-first",
+      "severity": "medium",
+      "files": "\\.py$",
+      "when": "django\\.contrib\\.gis|shapely|geoalchemy2|geopandas",
+      "match": "(?<![\\w.])Point\\(\\s*[\\w.\\[\\]'\"(]*?\\b(lat|latitude)\\b[\\]'\")]*\\s*,",
+      "flags": "i",
+      "message": "GEOS/Shapely Point(x, y) built as Point(lat, lng): x is longitude, so geometries are swapped before they reach the database.",
+      "fix": "Use Point(lng, lat, srid=4326) (Django) or Point(lng, lat) (Shapely); keep one conversion helper.",
+      "see": "postgis.md",
+      "examples": {
+        "path": "shops/services.py",
+        "bad": "from django.contrib.gis.geos import Point\nshop.location = Point(data['lat'], data['lng'], srid=4326)",
+        "good": "from django.contrib.gis.geos import Point\nshop.location = Point(data['lng'], data['lat'], srid=4326)"
+      }
+    },
+    {
+      "id": "geometry-4326-metres",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|py|rb|go|php|java|kt|cs|sql)$",
+      "match": "ST_SetSRID\\(\\s*ST_(MakePoint|Point)\\([^()]{0,80}\\)\\s*,\\s*4326\\s*\\)\\s*,\\s*([\\w.$]+\\s*,\\s*)?[1-9]\\d{2,}(\\.\\d+)?\\s*\\)",
+      "flags": "i",
+      "unless": "::geography|geography\\(|ST_Transform",
+      "message": "A metre-sized radius is applied to geometry in SRID 4326, whose unit is degrees: 1000 'metres' becomes 1000 degrees and matches the whole planet.",
+      "fix": "Cast both sides to geography (...)::geography for metres, or ST_Transform to a metric CRS (UTM 32629-32632 in Algeria) first.",
+      "see": "postgis.md",
+      "examples": {
+        "path": "db/queries/nearby.sql",
+        "bad": "SELECT id FROM shops WHERE ST_DWithin(geom, ST_SetSRID(ST_MakePoint($1, $2), 4326), 3000);",
+        "good": "SELECT id FROM shops WHERE ST_DWithin(geom::geography, ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography, 3000);"
+      }
+    },
+    {
+      "id": "st-distance-filter",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|py|rb|go|php|java|kt|cs|sql)$",
+      "match": "\\b(WHERE|AND)\\s+ST_Distance\\([^;]{0,200}?\\)\\s*<=?",
+      "flags": "i",
+      "message": "Radius filter written as ST_Distance(...) < r: ST_Distance cannot use the spatial index, so every row is measured on every request.",
+      "fix": "Filter with ST_DWithin(a, b, r) on an indexed column and order nearest with a <-> b LIMIT n.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/repo/drivers.ts",
+        "bad": "await db.query('SELECT id FROM drivers WHERE ST_Distance(loc, $1::geography) < 5000', [p]);",
+        "good": "await db.query('SELECT id FROM drivers WHERE ST_DWithin(loc, $1::geography, 5000) ORDER BY loc <-> $1::geography LIMIT 20', [p]);"
+      }
+    },
+    {
+      "id": "pythagoras-on-degrees",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|py|rb|go|php|java|kt|cs|swift|dart)$",
+      "match": "\\b(sqrt|hypot)\\(\\s*\\(?\\s*\\(?\\s*[\\w.\\[\\]'\"]*?\\blat\\w*[\\]'\"]*\\s*-\\s*[\\w.\\[\\]'\"]*?\\blat",
+      "flags": "i",
+      "unless": "\\bcos\\(|haversine|radians|toRad|geodesic|turf",
+      "message": "Distance computed with Pythagoras on raw lat/lng degrees: longitude degrees shrink with cos(lat), so results are off by ~20% in Algeria and not in metres.",
+      "fix": "Use haversine (R = 6371008.8 m), turf.distance, geography ST_Distance, or a router for road distance.",
+      "see": "gps-distance-math.md",
+      "examples": {
+        "path": "src/utils/distance.ts",
+        "bad": "export const dist = (a, b) => Math.sqrt((a.lat - b.lat) ** 2 + (a.lng - b.lng) ** 2);",
+        "good": "import { haversineM } from './geo';\nexport const dist = (a, b) => haversineM(a, b);"
+      }
+    },
+    {
+      "id": "osm-tiles-no-attribution",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|vue|svelte|html?)$",
+      "match": "tile\\.openstreetmap\\.org",
+      "unless": "attribution|openstreetmap\\.org/copyright",
+      "message": "OpenStreetMap tiles used without attribution: the ODbL credit and the OSMF tile policy require it, and non-compliant apps get blocked.",
+      "fix": "Add attribution: '&copy; <a href=\"https://www.openstreetmap.org/copyright\">OpenStreetMap</a> contributors' to the tile layer, visible in a map corner.",
+      "see": "maps-tiles-osm.md",
+      "examples": {
+        "path": "src/components/Map.tsx",
+        "bad": "L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);",
+        "good": "L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '&copy; OpenStreetMap contributors' }).addTo(map);"
+      }
+    },
+    {
+      "id": "map-lib-order-swapped",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|vue|svelte|html?|dart)$",
+      "match": "\\bL\\.(marker|circle|circleMarker|latLng|popup\\(\\)\\.setLatLng)\\(\\s*\\[\\s*[\\w.\\[\\]'\"]*?\\b(lng|lon|longitude)\\b|\\bsetLngLat\\(\\s*\\[\\s*[\\w.\\[\\]'\"]*?\\b(lat|latitude)\\b|\\blatLngToCell\\(\\s*[\\w.\\[\\]'\"]*?\\b(lng|lon|longitude)\\b",
+      "flags": "i",
+      "message": "Map library fed the wrong axis order: Leaflet and h3-js take [lat, lng], MapLibre setLngLat takes [lng, lat]; the marker lands far away with no error.",
+      "fix": "Leaflet L.marker([lat, lng]); MapLibre setLngLat([lng, lat]); h3-js latLngToCell(lat, lng, res). Convert in one typed helper and test a known city.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "src/map/markers.ts",
+        "bad": "const m = L.marker([shop.lng, shop.lat]).addTo(map);",
+        "good": "const m = L.marker([shop.lat, shop.lng]).addTo(map);"
+      }
+    },
+    {
+      "id": "nominatim-autocomplete",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|vue|svelte|dart|kt|swift)$",
+      "match": "(onChange|onInput|on:input|@input|addEventListener\\(\\s*['\"](input|keyup)['\"]|autocomplete\\w*|suggest\\w*|typeahead\\w*)[\\s\\S]{0,300}?nominatim\\.openstreetmap\\.org",
+      "flags": "i",
+      "message": "Public Nominatim called from a search-as-you-type input: its policy forbids autocomplete and caps use at 1 request/s, so the app gets blocked.",
+      "fix": "Geocode on submit only (debounced, cached, identifying User-Agent), or use self-hosted Photon/Nominatim or a provider that allows autocomplete.",
+      "see": "maps-tiles-osm.md",
+      "examples": {
+        "path": "src/components/AddressInput.tsx",
+        "bad": "<input onChange={async (e) => setHits(await (await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${e.target.value}`)).json())} />",
+        "good": "<input onChange={(e) => setQ(e.target.value)} />\n<button onClick={() => geocodeOnServer(q)}>Search</button>"
+      }
+    },
+    {
+      "id": "watchposition-no-clear",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|vue|svelte)$",
+      "match": "navigator\\.geolocation\\.watchPosition\\(",
+      "unless": "clearWatch",
+      "message": "watchPosition is started but never cleared: GPS keeps running after the screen is gone, draining battery and leaking location updates.",
+      "fix": "Keep the watch id and call navigator.geolocation.clearWatch(id) on unmount/stop; set timeout and maximumAge options.",
+      "see": "gps-distance-math.md",
+      "examples": {
+        "path": "src/hooks/useLocation.ts",
+        "bad": "useEffect(() => { navigator.geolocation.watchPosition(onPos, onErr, { enableHighAccuracy: true }); }, []);",
+        "good": "useEffect(() => { const id = navigator.geolocation.watchPosition(onPos, onErr, { timeout: 15000, maximumAge: 5000 }); return () => navigator.geolocation.clearWatch(id); }, []);"
+      }
+    },
+    {
+      "id": "pyproj-transformer-authority-order",
+      "severity": "medium",
+      "files": "\\.py$",
+      "when": "pyproj",
+      "match": "Transformer\\.from_crs\\(\\s*['\"]?(EPSG:|epsg:)?4326['\"]?\\s*,[^)\\n]{0,120}\\)|Transformer\\.from_crs\\([^,)\\n]{1,60},\\s*['\"]?(EPSG:|epsg:)?4326['\"]?\\s*\\)",
+      "unless": "always_xy\\s*=\\s*True",
+      "message": "pyproj Transformer from/to EPSG:4326 without always_xy=True uses lat, lng authority order, so lng, lat inputs come out swapped with no error.",
+      "fix": "Transformer.from_crs('EPSG:4326', target, always_xy=True) and pass (lng, lat); assert one known point after transforming.",
+      "see": "geo-analytics-raster.md",
+      "examples": {
+        "path": "etl/project.py",
+        "bad": "from pyproj import Transformer\nt = Transformer.from_crs('EPSG:4326', 'EPSG:32631')\nx, y = t.transform(lng, lat)",
+        "good": "from pyproj import Transformer\nt = Transformer.from_crs('EPSG:4326', 'EPSG:32631', always_xy=True)\nx, y = t.transform(lng, lat)"
+      }
+    },
+    {
+      "id": "duckdb-spheroid-lng-first",
+      "severity": "medium",
+      "files": "\\.(py|sql|m?[jt]s)$",
+      "when": "duckdb|INSTALL spatial|LOAD spatial",
+      "match": "ST_(Distance_Sphere|Distance_Spheroid|DWithin_Spheroid)\\(\\s*ST_Point\\(\\s*[\\w.$:\"']*?\\b(lng|lon|longitude)\\b",
+      "message": "DuckDB's sphere/spheroid functions expect EPSG:4326 in [latitude, longitude] order; ST_Point(lng, lat) here gives wrong distances.",
+      "fix": "Build ST_Point(lat, lng) for these functions (or ST_FlipCoordinates), keep lng, lat elsewhere, and test with a known city pair.",
+      "see": "geo-analytics-raster.md",
+      "examples": {
+        "path": "analysis/nearest.sql",
+        "bad": "LOAD spatial;\nSELECT ST_Distance_Sphere(ST_Point(lng, lat), ST_Point(3.0588, 36.7538)) FROM shops;",
+        "good": "LOAD spatial;\nSELECT ST_Distance_Sphere(ST_Point(lat, lng), ST_Point(36.7538, 3.0588)) FROM shops;"
+      }
+    }
+  ]
+}

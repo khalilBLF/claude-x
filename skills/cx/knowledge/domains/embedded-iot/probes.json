@@ -1,0 +1,180 @@
+{
+  "domain": "embedded-iot",
+  "probes": [
+    {
+      "id": "isr-blocking-or-print",
+      "severity": "high",
+      "files": "\\.(ino|c|cc|cpp|cxx|h|hpp)$",
+      "match": "(?:\\b(?:IRAM_ATTR|ARDUINO_ISR_ATTR)\\s+(?:static\\s+)?void\\s+\\w+\\s*\\(\\s*(?:void\\s*\\*\\s*\\w*|void)?\\s*\\)|\\b(?:static\\s+)?void\\s+(?:IRAM_ATTR|ARDUINO_ISR_ATTR)\\s+\\w+\\s*\\(\\s*(?:void\\s*\\*\\s*\\w*|void)?\\s*\\)|\\bISR\\(\\s*\\w+\\s*\\))\\s*\\{[^}]{0,400}?\\b(Serial\\d?\\.(print|println|printf|write)|printf\\(|ESP_LOG[EWIDV]\\(|delay\\(|vTaskDelay\\(|malloc\\(|String\\()",
+      "message": "Interrupt handler prints, logs, delays or allocates: it can deadlock, trip the interrupt watchdog, or crash when flash cache is off.",
+      "fix": "Keep the ISR to a few instructions: set a volatile flag or notify a task (vTaskNotifyGiveFromISR, xQueueSendFromISR) and do the printing and work in that task.",
+      "see": "rtos-concurrency.md",
+      "examples": {
+        "path": "src/main.cpp",
+        "bad": "void IRAM_ATTR onButton() {\n  Serial.println(\"pressed\");\n  pressed = true;\n}",
+        "good": "void IRAM_ATTR onButton() {\n  pressed = true;\n}"
+      }
+    },
+    {
+      "id": "isr-non-fromisr-rtos-call",
+      "severity": "high",
+      "files": "\\.(ino|c|cc|cpp|cxx)$",
+      "match": "(?:\\b(?:IRAM_ATTR|ARDUINO_ISR_ATTR)\\s+(?:static\\s+)?void\\s+\\w+\\s*\\(\\s*(?:void\\s*\\*\\s*\\w*|void)?\\s*\\)|\\b(?:static\\s+)?void\\s+(?:IRAM_ATTR|ARDUINO_ISR_ATTR)\\s+\\w+\\s*\\(\\s*(?:void\\s*\\*\\s*\\w*|void)?\\s*\\)|\\bISR\\(\\s*\\w+\\s*\\))\\s*\\{[^}]{0,400}?\\b(xQueueSend(ToBack|ToFront)?|xQueueReceive|xSemaphoreGive|xSemaphoreTake|xTaskNotifyGive|xTaskNotify|xEventGroupSetBits|xTimerStart)\\s*\\(",
+      "message": "FreeRTOS task-context API called from an interrupt: corrupts scheduler state or asserts; only the ...FromISR variants are legal there.",
+      "fix": "Use the FromISR variant (xQueueSendFromISR, xSemaphoreGiveFromISR, vTaskNotifyGiveFromISR) with a woken flag, then portYIELD_FROM_ISR(woken). Never take a mutex in an ISR.",
+      "see": "rtos-concurrency.md",
+      "examples": {
+        "path": "main/app.c",
+        "bad": "static void IRAM_ATTR on_edge(void *arg) {\n  xQueueSend(q, &evt, 0);\n}",
+        "good": "static void IRAM_ATTR on_edge(void *arg) {\n  BaseType_t woken = pdFALSE;\n  xQueueSendFromISR(q, &evt, &woken);\n  portYIELD_FROM_ISR(woken);\n}"
+      }
+    },
+    {
+      "id": "isr-shared-not-volatile",
+      "severity": "medium",
+      "files": "\\.(ino|c|cc|cpp|cxx)$",
+      "match": "^(?:static\\s+)?(?:bool|u?int(?:8|16|32)_t|int|unsigned\\s+long|unsigned\\s+int|long|byte)\\s+(\\w+)\\s*(?:=[^;\\n]{1,20})?;(?=[\\s\\S]{0,2000}?(?:\\b(?:IRAM_ATTR|ARDUINO_ISR_ATTR)\\s+(?:static\\s+)?void\\s+\\w+\\s*\\(\\s*(?:void\\s*\\*\\s*\\w*|void)?\\s*\\)|\\b(?:static\\s+)?void\\s+(?:IRAM_ATTR|ARDUINO_ISR_ATTR)\\s+\\w+\\s*\\(\\s*(?:void\\s*\\*\\s*\\w*|void)?\\s*\\)|\\bISR\\(\\s*\\w+\\s*\\))\\s*\\{[^}]{0,300}?\\b\\1\\s*(?:=|\\+\\+|--|\\+=|-=|\\|=))",
+      "message": "Global written in an ISR is not volatile (or atomic): the compiler may cache it, so loop() never sees the change or reads a torn value.",
+      "fix": "Declare it volatile (and std::atomic or a critical section for read-modify-write or multi-byte values); copy it out with interrupts masked or under a spinlock.",
+      "see": "rtos-concurrency.md",
+      "examples": {
+        "path": "src/main.cpp",
+        "bad": "bool pressed = false;\nvoid IRAM_ATTR onButton() {\n  pressed = true;\n}\nvoid loop() { if (pressed) { handle(); } }",
+        "good": "volatile bool pressed = false;\nvoid IRAM_ATTR onButton() {\n  pressed = true;\n}\nvoid loop() { if (pressed) { handle(); } }"
+      }
+    },
+    {
+      "id": "blocking-delay-in-loop",
+      "severity": "medium",
+      "files": "\\.(ino|cpp)$",
+      "when": "\\w\\.loop\\(\\)|handleClient\\(\\)|ArduinoOTA\\.handle\\(\\)",
+      "match": "void\\s+loop\\s*\\(\\s*\\)\\s*\\{(?=[\\s\\S]{0,1500}?(?:\\w\\.loop\\(\\)|handleClient\\(\\)|ArduinoOTA\\.handle\\(\\)))[\\s\\S]{0,1500}?\\bdelay\\(\\s*([1-9]\\d{3,}|[5-9]\\d{2}|\\w*(?:INTERVAL|PERIOD)\\w*)\\s*\\)",
+      "message": "delay() of 0.5 s+ in a loop() that pumps MQTT/web/OTA: keep-alives and requests stall for the whole delay and the broker drops the client.",
+      "fix": "Replace with a millis() state machine: if ((uint32_t)(millis() - last) >= PERIOD) { last = millis(); work(); } and keep every loop pass short.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/main.cpp",
+        "bad": "void loop() {\n  client.loop();\n  readSensor();\n  delay(5000);\n}",
+        "good": "uint32_t last = 0;\nvoid loop() {\n  client.loop();\n  if ((uint32_t)(millis() - last) >= 5000) { last = millis(); readSensor(); }\n}"
+      }
+    },
+    {
+      "id": "millis-wrap-compare",
+      "severity": "medium",
+      "files": "\\.(ino|c|cc|cpp|cxx|h|hpp)$",
+      "match": "\\b(millis|micros)\\(\\)\\s*>=?\\s*\\w+\\s*\\+\\s*\\w+|\\b\\w+\\s*\\+\\s*\\w+\\s*<=?\\s*(millis|micros)\\(\\)",
+      "message": "Timeout compares millis() against start + period: breaks at the 49.7-day wrap (micros: 71 minutes) and the device stalls or fires constantly.",
+      "fix": "Use unsigned subtraction: if ((uint32_t)(millis() - start) >= period).",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/timers.cpp",
+        "bad": "if (millis() > lastSend + interval) { send(); lastSend = millis(); }",
+        "good": "if ((uint32_t)(millis() - lastSend) >= interval) { send(); lastSend = millis(); }"
+      }
+    },
+    {
+      "id": "brownout-detector-disabled",
+      "severity": "high",
+      "files": "\\.(ino|c|cc|cpp|cxx|h|hpp)$|(^|/)sdkconfig(\\.defaults)?[\\w.]*$",
+      "match": "WRITE_PERI_REG\\(\\s*RTC_CNTL_BROWN_OUT_REG\\s*,\\s*0\\s*\\)|^#\\s*CONFIG_ESP_BROWNOUT_DET is not set|^CONFIG_ESP_BROWNOUT_DET=n",
+      "message": "Brownout detector switched off to stop resets: the chip now runs on a sagging supply, corrupting flash writes and NVS instead of rebooting cleanly.",
+      "fix": "Keep brownout detection on and fix the supply: 500 mA+ source, 10-100 uF bulk capacitor at the module, short thick USB cable.",
+      "see": "hardware-safety.md",
+      "examples": {
+        "path": "src/main.cpp",
+        "bad": "void setup() {\n  WRITE_PERI_REG(RTC_CNTL_BROWN_OUT_REG, 0);\n  WiFi.begin(ssid, pass);\n}",
+        "good": "void setup() {\n  WiFi.begin(ssid, pass);\n}"
+      }
+    },
+    {
+      "id": "hardcoded-wifi-credentials",
+      "severity": "high",
+      "files": "^(?!.*(^|/)(secrets?|credentials)\\.h$).*\\.(ino|c|cc|cpp|cxx|h|hpp)$",
+      "match": "WiFi\\.begin\\(\\s*\\\"[^\\\"]{1,64}\\\"\\s*,\\s*\\\"(?![^\\\"\\n]{0,64}(?:your|enter|<|password|passwd|passphrase|xxx|change.?me|example|placeholder|secret))[^\\\"]{8,64}\\\"|#define\\s+\\w*(WIFI|WLAN)_?(PASS|PASSWORD|PSK)\\w*\\s+\\\"(?![^\\\"\\n]{0,64}(?:your|enter|<|password|passwd|passphrase|xxx|change.?me|example|placeholder|secret))[^\\\"]{8,64}\\\"|\\.password\\s*=\\s*\\\"(?![^\\\"\\n]{0,64}(?:your|enter|<|password|passwd|passphrase|xxx|change.?me|example|placeholder|secret))[^\\\"]{8,64}\\\"",
+      "message": "Wi-Fi password compiled into firmware: anyone with the repo or a flash dump joins the network, and changing it needs a reflash of every device.",
+      "fix": "Provision at runtime (BLE/SoftAP provisioning or captive portal) and keep credentials in (encrypted) NVS; for dev builds use a gitignored secrets.h.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "src/main.cpp",
+        "bad": "void setup() {\n  WiFi.begin(\"HomeNet\", \"hunter2pass\");\n}",
+        "good": "#include \"secrets.h\"\nvoid setup() {\n  WiFi.begin(WIFI_SSID, WIFI_PASS);\n}"
+      },
+      "flags": "i"
+    },
+    {
+      "id": "watchdog-disabled",
+      "severity": "medium",
+      "files": "\\.(ino|c|cc|cpp|cxx)$",
+      "match": "^(?![ \\t]*(?://|\\*))(?![^\\n]*\\bbool\\s+(?:disable|enable)\\w*WDT\\s*\\(\\s*\\)\\s*\\{)[^\\n]*?\\b(disableCore0WDT|disableCore1WDT|disableLoopWDT)\\s*\\(\\s*\\)|\\besp_task_wdt_deinit\\s*\\(",
+      "message": "Watchdog switched off to silence resets: a hung task or Wi-Fi stall now freezes the device in the field until someone power-cycles it.",
+      "fix": "Keep the watchdog, make the blocking code yield (vTaskDelay, timeouts), subscribe critical tasks and reset only after real progress.",
+      "see": "rtos-concurrency.md",
+      "examples": {
+        "path": "src/main.cpp",
+        "bad": "void setup() {\n  disableCore0WDT();\n  startServer();\n}",
+        "good": "void setup() {\n  startServer();\n}"
+      },
+      "unless": "\\benable(?:Core[01]|Loop)WDT\\s*\\(|\\besp_task_wdt_(?:init|reconfigure)\\s*\\("
+    },
+    {
+      "id": "sprintf-unbounded",
+      "severity": "medium",
+      "files": "\\.(ino|c|cc|cpp|cxx)$",
+      "when": "Arduino\\.h|esp_|freertos|platformio|HAL_|pico/",
+      "match": "\\bv?sprintf\\s*\\(\\s*[^,;\\n]{1,60},\\s*\\\"[^\\\"\\n]{0,120}?%-?\\d*s[^\\\"\\n]{0,120}\\\"\\s*,(?!\\s*\\\")",
+      "message": "sprintf with %s has no bound: a long MQTT payload, device name or serial command overflows the buffer and corrupts the stack.",
+      "fix": "Use snprintf(buf, sizeof buf, ...) and check the return value for truncation.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/mqtt.cpp",
+        "bad": "#include <Arduino.h>\nchar topic[32];\nsprintf(topic, \"site/%s/state\", deviceId);",
+        "good": "#include <Arduino.h>\nchar topic[32];\nint n = snprintf(topic, sizeof topic, \"site/%s/state\", deviceId);"
+      }
+    },
+    {
+      "id": "platformio-unpinned-platform",
+      "severity": "medium",
+      "files": "(^|/)platformio\\.ini$",
+      "match": "^platform\\s*=\\s*(espressif32|espressif8266|raspberrypi|ststm32|nordicnrf52|atmelavr|teensy)\\s*$",
+      "message": "Platform not pinned: the next build silently pulls a new framework major (e.g. Arduino-ESP32 3.x to 4.x) and APIs break or behaviour changes.",
+      "fix": "Pin an exact version (platform = espressif32@9.0.0 or the release URL) and exact lib_deps versions; upgrade deliberately.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "platformio.ini",
+        "bad": "[env:esp32dev]\nplatform = espressif32\nboard = esp32dev\nframework = arduino",
+        "good": "[env:esp32dev]\nplatform = espressif32@9.0.0\nboard = esp32dev\nframework = arduino"
+      }
+    },
+    {
+      "id": "device-tls-verification-off",
+      "severity": "high",
+      "files": "\\.(ino|c|cc|cpp|cxx|h|hpp)$",
+      "match": "^(?![ \\t]*(?://|\\*|/\\*))[^\\n]*?(?<!if\\s*\\(\\s*\\w{0,20}[iI]nsecure\\w{0,10}\\s*\\)\\s*\\{?\\s{0,20})\\b\\w+(?:\\.|->)setInsecure\\(\\s*\\)|^(?![ \\t]*(?://|\\*))[^\\n]*\\bskip_cert_common_name_check\\s*=\\s*true\\b",
+      "message": "Firmware turns off TLS certificate checks: anyone on the Wi-Fi path can impersonate the broker or OTA server and push commands or images.",
+      "fix": "Pin the CA: WiFiClientSecure setCACert(root_ca) or ESP-IDF crt_bundle_attach = esp_crt_bundle_attach; keep the common-name check on.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "src/mqtt.cpp",
+        "bad": "WiFiClientSecure net;\nvoid setupNet() {\n  net.setInsecure();\n  mqtt.setClient(net);\n}",
+        "good": "WiFiClientSecure net;\nvoid setupNet() {\n  net.setCACert(ROOT_CA_PEM);\n  mqtt.setClient(net);\n}"
+      },
+      "unless": "#if(?:def)?\\s+CONFIG_\\w*SKIP\\w*(?:CN|COMMON_NAME)"
+    },
+    {
+      "id": "freertos-delay-raw-ticks",
+      "severity": "medium",
+      "files": "\\.(c|cc|cpp|cxx)$",
+      "when": "freertos/|FreeRTOS\\.h",
+      "unless": "#include\\s*[<\\\"](?:Arduino|esp32-hal[\\w-]*)\\.h[>\\\"]|\\bARDUINO_ARCH_ESP32\\b",
+      "match": "\\bvTaskDelay\\s*\\(\\s*(?:[5-9]\\d{2}|[1-9]\\d{3,})\\s*\\)|\\b[vx]TaskDelayUntil\\s*\\(\\s*&\\s*\\w+\\s*,\\s*(?:[5-9]\\d{2}|[1-9]\\d{3,})\\s*\\)",
+      "message": "vTaskDelay takes ticks, not ms: at the ESP-IDF default 100 Hz tick vTaskDelay(1000) sleeps 10 s (1 s on Arduino-ESP32 at 1000 Hz) again with CONFIG_FREERTOS_HZ.",
+      "fix": "Convert explicitly: vTaskDelay(pdMS_TO_TICKS(1000)) (and pdMS_TO_TICKS in vTaskDelayUntil). Never pass a millisecond literal.",
+      "see": "esp32.md",
+      "examples": {
+        "path": "main/app_main.c",
+        "bad": "#include \"freertos/FreeRTOS.h\"\nvoid app_main(void) {\n  for (;;) { read_sensor(); vTaskDelay(1000); }\n}",
+        "good": "#include \"freertos/FreeRTOS.h\"\nvoid app_main(void) {\n  for (;;) { read_sensor(); vTaskDelay(pdMS_TO_TICKS(1000)); }\n}"
+      }
+    }
+  ]
+}

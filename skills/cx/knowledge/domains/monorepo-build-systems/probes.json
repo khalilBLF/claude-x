@@ -1,0 +1,166 @@
+{
+  "domain": "monorepo-build-systems",
+  "probes": [
+    {
+      "id": "turbo-build-without-outputs",
+      "severity": "medium",
+      "files": "^(?!(.*/)?(__fixtures__|fixtures|__tests__|testdata)/)(.*/)?turbo\\.jsonc?$",
+      "match": "\\\"build\\\"\\s*:\\s*\\{(?![^{}]{0,600}\\\"(?:outputs\\\"|cache\\\"\\s*:\\s*false))[^{}]{0,600}\\}",
+      "message": "build task declares no outputs: a cache hit replays logs but restores no files, so dist/ is missing and dependents break or rebuild.",
+      "fix": "Add \"outputs\": [\"dist/**\"] (Next.js: \".next/**\", \"!.next/cache/**\"), and declare env vars that change the build in \"env\".",
+      "see": "js-workspaces-turbo-nx.md",
+      "examples": {
+        "path": "turbo.json",
+        "bad": "{\n  \"tasks\": {\n    \"build\": { \"dependsOn\": [\"^build\"] }\n  }\n}",
+        "good": "{\n  \"tasks\": {\n    \"build\": { \"dependsOn\": [\"^build\"], \"outputs\": [\"dist/**\"] }\n  }\n}"
+      },
+      "unless": "\\\"extends\\\"\\s*:\\s*\\[\\s*\\\"//\\\""
+    },
+    {
+      "id": "turbo-legacy-pipeline-key",
+      "severity": "medium",
+      "files": "^(?!(.*/)?(__fixtures__|fixtures|__tests__|testdata)/)(.*/)?turbo\\.jsonc?$",
+      "match": "^[ \\t]*\"pipeline\"[ \\t]*:",
+      "message": "turbo.json uses the Turborepo 1.x \"pipeline\" key, renamed to \"tasks\" in 2.0: turbo 2 refuses the config.",
+      "fix": "Run npx @turbo/codemod migrate (or rename pipeline -> tasks and review env handling: strict env mode is the 2.x default).",
+      "see": "js-workspaces-turbo-nx.md",
+      "examples": {
+        "path": "turbo.json",
+        "bad": "{\n  \"pipeline\": {\n    \"build\": { \"outputs\": [\"dist/**\"] }\n  }\n}",
+        "good": "{\n  \"tasks\": {\n    \"build\": { \"outputs\": [\"dist/**\"] }\n  }\n}"
+      }
+    },
+    {
+      "id": "turbo-remote-cache-unsigned",
+      "severity": "low",
+      "files": "^(?!(.*/)?(__fixtures__|fixtures|__tests__|testdata)/)(.*/)?turbo\\.jsonc?$",
+      "match": "\"remoteCache\"\\s*:\\s*\\{",
+      "unless": "\"signature\"\\s*:\\s*true",
+      "message": "Remote cache artifacts are not signed: anyone who can write to the cache can ship altered build outputs into CI and deploys.",
+      "fix": "Set \"remoteCache\": { \"signature\": true } and TURBO_REMOTE_CACHE_SIGNATURE_KEY in CI; keep developer tokens read-only.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "turbo.json",
+        "bad": "{\n  \"remoteCache\": { \"enabled\": true },\n  \"tasks\": {}\n}",
+        "good": "{\n  \"remoteCache\": { \"enabled\": true, \"signature\": true },\n  \"tasks\": {}\n}"
+      }
+    },
+    {
+      "id": "tsconfig-baseurl-removed",
+      "severity": "low",
+      "files": "^(?!(.*/)?(__fixtures__|fixtures|__tests__|testdata)/)(.*/)?tsconfig[\\w.-]*\\.json$",
+      "match": "^[ \\t]*\"baseUrl\"[ \\t]*:",
+      "message": "baseUrl is removed in TypeScript 7 (hard error); as a module root it also hides undeclared cross-package imports in a monorepo.",
+      "fix": "Delete baseUrl, make paths entries relative (\"./src/*\"), and import other packages by name through package.json exports.",
+      "see": "typescript-python-go-workspaces.md",
+      "examples": {
+        "path": "apps/web/tsconfig.json",
+        "bad": "{\n  \"compilerOptions\": {\n    \"baseUrl\": \".\",\n    \"paths\": { \"@/*\": [\"src/*\"] }\n  }\n}",
+        "good": "{\n  \"compilerOptions\": {\n    \"paths\": { \"@/*\": [\"./src/*\"] }\n  }\n}"
+      }
+    },
+    {
+      "id": "tsconfig-legacy-module-resolution",
+      "severity": "medium",
+      "files": "^(?!(.*/)?(__fixtures__|fixtures|__tests__|testdata)/)(.*/)?tsconfig[\\w.-]*\\.json$",
+      "flags": "i",
+      "match": "^[ \\t]*\"moduleResolution\"[ \\t]*:[ \\t]*\"(?:node|node10|classic)\"",
+      "message": "moduleResolution node/node10/classic ignores package.json exports (wrong types for workspace packages) and is a hard error in TypeScript 7.",
+      "fix": "Use \"bundler\" for code a bundler builds, or \"nodenext\" (with module nodenext) for packages that run in Node or are published.",
+      "see": "typescript-python-go-workspaces.md",
+      "examples": {
+        "path": "packages/ui/tsconfig.json",
+        "bad": "{\n  \"compilerOptions\": {\n    \"module\": \"commonjs\",\n    \"moduleResolution\": \"node\"\n  }\n}",
+        "good": "{\n  \"compilerOptions\": {\n    \"module\": \"nodenext\",\n    \"moduleResolution\": \"nodenext\"\n  }\n}"
+      }
+    },
+    {
+      "id": "bazel-workspace-file",
+      "severity": "medium",
+      "files": "(^|/)WORKSPACE(\\.bazel|\\.bzlmod)?$",
+      "match": "^[ \\t]*(?:load|http_archive|git_repository|local_repository|maven_install|workspace)\\(",
+      "message": "External dependencies declared in WORKSPACE: Bazel 9 removed WORKSPACE support, so these repositories no longer load.",
+      "fix": "Move them to MODULE.bazel (bazel_dep from the Bazel Central Registry, module extensions, use_repo_rule for http_archive), run bazel mod tidy, delete WORKSPACE.",
+      "see": "bazel-buck2.md",
+      "examples": {
+        "path": "WORKSPACE.bazel",
+        "bad": "load(\"@bazel_tools//tools/build_defs/repo:http.bzl\", \"http_archive\")\nhttp_archive(\n    name = \"rules_go\",\n    urls = [\"https://example.com/rules_go.zip\"],\n)",
+        "good": "# Dependencies moved to MODULE.bazel (Bzlmod)\n"
+      }
+    },
+    {
+      "id": "bazel-download-without-integrity",
+      "severity": "high",
+      "files": "(^|/)(MODULE\\.bazel|WORKSPACE(\\.bazel)?|[^/]+\\.bzl|BUILD(\\.bazel)?)$",
+      "match": "(?<!\\bdef\\s{1,4})\\b(?:http_archive|http_file|http_jar)\\((?!\\s*\\*\\*)(?![^)]{0,1500}\\b(?:sha256|integrity)\\s*=)[^)]{0,1500}\\)|\\bgit_repository\\((?:(?!\\bcommit\\s*=)[^)]){0,1500}\\bbranch\\s*=",
+      "message": "External archive fetched without sha256/integrity (or a git branch): a changed or hijacked upload alters the build silently and breaks caching.",
+      "fix": "Add integrity = \"sha256-...\" (or sha256 = \"...\") to every download and pin git sources to a commit; prefer bazel_dep from the registry.",
+      "see": "bazel-buck2.md",
+      "examples": {
+        "path": "MODULE.bazel",
+        "bad": "http_archive(\n    name = \"some_sdk\",\n    urls = [\"https://example.com/sdk-1.2.3.tar.gz\"],\n    strip_prefix = \"sdk-1.2.3\",\n)",
+        "good": "http_archive(\n    name = \"some_sdk\",\n    urls = [\"https://example.com/sdk-1.2.3.tar.gz\"],\n    integrity = \"sha256-AAAAexampleexampleexampleexampleexample=\",\n    strip_prefix = \"sdk-1.2.3\",\n)"
+      }
+    },
+    {
+      "id": "bazelrc-everyone-uploads-cache",
+      "severity": "medium",
+      "files": "(^|/)\\.bazelrc$|\\.bazelrc$",
+      "match": "^(?:build|common)[ \\t]+(?:[^\\n#]*[ \\t])?--remote_cache=\\S+",
+      "unless": "--remote_upload_local_results=false|--noremote_upload_local_results",
+      "message": "Remote cache enabled for every invocation with uploads on: laptops write action results that CI then trusts (non-hermetic or poisoned entries).",
+      "fix": "Default build --remote_upload_local_results=false; enable uploads only in build:ci; separate cache instances per trust level.",
+      "see": "bazel-buck2.md",
+      "examples": {
+        "path": ".bazelrc",
+        "bad": "build --remote_cache=grpcs://cache.example.com\ntest --test_output=errors",
+        "good": "build --remote_cache=grpcs://cache.example.com\nbuild --remote_upload_local_results=false\nbuild:ci --remote_upload_local_results=true"
+      }
+    },
+    {
+      "id": "uv-sync-not-locked",
+      "severity": "medium",
+      "files": "(^|/)(\\.github/workflows/[^/]+\\.ya?ml|\\.gitlab-ci\\.ya?ml|(Dockerfile|Containerfile)([.-][\\w.-]+)?|[^/]+\\.(dockerfile|containerfile)|Makefile|justfile)$",
+      "match": "\\buv[ \\t]+sync\\b(?![^\\n]*--(?:locked|frozen)\\b)",
+      "unless": "\\bUV_LOCKED[ \\t]*[:=]|\\bUV_FROZEN[ \\t]*[:=]",
+      "message": "uv sync in CI/Docker without --locked: an outdated uv.lock is silently re-resolved, so builds use versions nobody reviewed.",
+      "fix": "Use uv sync --locked (fail if uv.lock is stale) in CI, or --frozen in Docker layers after copying uv.lock; set UV_LOCKED=1 globally if preferred.",
+      "see": "typescript-python-go-workspaces.md",
+      "examples": {
+        "path": ".github/workflows/ci.yml",
+        "bad": "jobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: uv sync --all-packages\n      - run: uv run pytest",
+        "good": "jobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: uv sync --locked --all-packages\n      - run: uv run pytest"
+      }
+    },
+    {
+      "id": "pnpm-frozen-lockfile-false",
+      "severity": "medium",
+      "files": "(^|/)(\\.github/workflows/[^/]+\\.ya?ml|\\.gitlab-ci\\.ya?ml|(Dockerfile|Containerfile)([.-][\\w.-]+)?|[^/]+\\.(dockerfile|containerfile)|Makefile|justfile|package\\.json|[^/]+\\.sh)$",
+      "match": "\\bpnpm[ \\t]+(?:i|install)\\b[^\\n]{0,120}--frozen-lockfile(?:=|[ \\t]+)false\\b",
+      "message": "`--frozen-lockfile false` is rejected by pnpm 12, so the install step fails after the pnpm upgrade (and it silently rewrote the lockfile before).",
+      "fix": "Use `--no-frozen-lockfile` where a lockfile update is intended; in CI prefer `--frozen-lockfile` so drift fails loudly.",
+      "see": "js-workspaces-turbo-nx.md",
+      "examples": {
+        "path": ".github/workflows/ci.yml",
+        "bad": "      - run: pnpm install --frozen-lockfile=false",
+        "good": "      - run: pnpm install --frozen-lockfile"
+      }
+    },
+    {
+      "id": "corepack-on-node-25-plus",
+      "severity": "medium",
+      "files": "(^|/)(\\.github/workflows/[^/]+\\.ya?ml|\\.gitlab-ci\\.ya?ml|(Dockerfile|Containerfile)([.-][\\w.-]+)?|[^/]+\\.(dockerfile|containerfile))$",
+      "when": "\\bnode:(2[5-9]|[3-9]\\d)\\b|\\bnode-version:[ \\t]*['\\\"]?(2[5-9]|[3-9]\\d|lts/\\*|latest|current)\\b|\\bFROM[ \\t]+node:(lts|current|latest)\\b",
+      "unless": "\\bnpm[ \\t]+(?:i|install)[ \\t]+(?:-g|--global)[ \\t]+(?:[^\\n]{0,40}[ \\t])?corepack\\b|\\bnpx[ \\t]+corepack\\b",
+      "match": "\\bcorepack[ \\t]+(?:enable|prepare|use)\\b",
+      "message": "`corepack enable` on Node >= 25: Corepack is no longer bundled with Node, so the step fails with `corepack: not found` and no package manager is installed.",
+      "fix": "Install it first (`npm i -g corepack@latest`), or install the pinned package manager directly (`npm i -g pnpm@<version>`, pnpm/action-setup).",
+      "see": "js-workspaces-turbo-nx.md",
+      "examples": {
+        "path": "Dockerfile",
+        "bad": "FROM node:26-bookworm-slim\nRUN corepack enable\nCOPY . .\nRUN pnpm install --frozen-lockfile",
+        "good": "FROM node:26-bookworm-slim\nRUN npm i -g corepack@latest && corepack enable\nCOPY . .\nRUN pnpm install --frozen-lockfile"
+      }
+    }
+  ]
+}

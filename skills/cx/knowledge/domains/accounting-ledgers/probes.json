@@ -1,0 +1,176 @@
+{
+  "domain": "accounting-ledgers",
+  "probes": [
+    {
+      "id": "balance-mutated-without-journal",
+      "severity": "high",
+      "files": "\\.(m?[jt]s|py|rb|php|go|sql)$",
+      "flags": "i",
+      "match": "UPDATE\\s+\\w*(accounts?|wallets?|balances?)\\s+SET\\s+\\w*balance\\w*\\s*=\\s*\\w*balance\\w*\\s*[-+]|F\\(\\s*['\"]\\w*balance\\w*['\"]\\s*\\)\\s*[-+]|\\bbalance\\s*:\\s*\\{\\s*(increment|decrement)\\s*:",
+      "unless": "INSERT\\s+INTO\\s+\\w*(postings|journal|ledger_entries|ledger_lines|entries)|post_entry|postEntry|Posting\\.objects\\.create|posting\\.create|postings\\.create|journal\\w*\\.create",
+      "message": "A balance is changed in place with no journal posting beside it: the number cannot be audited, explained or rebuilt, and drifts silently.",
+      "fix": "Write a balanced journal entry (postings) in the same transaction and derive or update the balance cache from it; never move money with a bare balance UPDATE.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/wallet/topup.ts",
+        "bad": "await db.query('UPDATE wallets SET balance = balance + $1 WHERE user_id = $2', [amount, userId]);",
+        "good": "await db.query('SELECT post_entry($1, $2)', [entry, legs]); // INSERT INTO postings ... and balance cache in one transaction"
+      }
+    },
+    {
+      "id": "ledger-row-updated-or-deleted",
+      "severity": "high",
+      "files": "\\.(m?[jt]s|py|rb|php|go|sql)$",
+      "flags": "i",
+      "match": "\\b(UPDATE|DELETE\\s+FROM)\\s+[\"`]?(postings|journal_entries|journal_lines|ledger_entries|ledger_lines|ledger_transactions)[\"`]?\\s+(SET|WHERE)\\b",
+      "message": "Posted ledger rows are edited or deleted: history is rewritten, reports for closed periods change and audit evidence is lost.",
+      "fix": "Keep journal tables append-only (REVOKE UPDATE, DELETE; trigger that raises). Correct mistakes with a reversing entry linked by reverses_id plus a new entry.",
+      "see": "ledger-schema-postgres.md",
+      "examples": {
+        "path": "src/ledger/fix.py",
+        "bad": "cur.execute(\"UPDATE postings SET amount = %s WHERE id = %s\", (new_amount, posting_id))",
+        "good": "post_entry(kind='reversal', reverses_id=entry_id, legs=[negate(l) for l in legs])"
+      }
+    },
+    {
+      "id": "invoice-number-max-plus-one",
+      "severity": "high",
+      "files": "\\.(m?[jt]s|py|rb|php|go|sql)$",
+      "flags": "i",
+      "when": "invoice|facture|receipt|credit_?note",
+      "match": "\\bmax\\(\\s*['\"`]?\\w*(number|numero|_no|seq)\\w*['\"`]?\\s*\\)[^;\\n]{0,80}\\+\\s*1\\b|_max\\s*:\\s*\\{\\s*\\w*(number|numero|seq)\\w*\\s*:\\s*true",
+      "unless": "FOR UPDATE|select_for_update|pg_advisory_xact_lock|LOCK TABLE",
+      "message": "Invoice number computed as MAX()+1: two concurrent issues get the same legal number, and a unique error loses the sale.",
+      "fix": "Assign numbers at issue from a counter row per (entity, series, fiscal year) incremented with UPDATE ... RETURNING inside the issuing transaction.",
+      "see": "invoicing-tax-dz.md",
+      "examples": {
+        "path": "app/services/invoices.ts",
+        "bad": "const last = await prisma.invoice.aggregate({ _max: { number: true } });\nconst number = (last._max.number ?? 0) + 1;",
+        "good": "const [{ no }] = await tx.$queryRaw`UPDATE invoice_counters SET next_no = next_no + 1 WHERE entity_id = ${e} AND series = ${s} AND fiscal_year = ${y} RETURNING next_no - 1 AS no`;"
+      }
+    },
+    {
+      "id": "invoice-number-from-sequence",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s|py|rb|php|go|sql|prisma)$",
+      "flags": "i",
+      "match": "nextval\\(\\s*'[^']{0,40}(invoice|facture|receipt|avoir|credit_note)[^']{0,40}'|\\b(invoice_?(no|num|number)|numero_?facture)\\w*\\s+Int\\s+@default\\(autoincrement\\(\\)\\)|\\b(invoice_?(no|num|number))\\w*\\s+(serial|bigserial)\\b",
+      "message": "Invoice numbers come from a database sequence/autoincrement: rolled-back transactions burn numbers, leaving gaps that tax audits flag.",
+      "fix": "Use a gapless counter row locked in the issuing transaction; keep the surrogate id separate from the legal invoice number.",
+      "see": "invoicing-tax-dz.md",
+      "examples": {
+        "path": "prisma/schema.prisma",
+        "bad": "model Invoice {\n  id Int @id @default(autoincrement())\n  invoiceNumber Int @default(autoincrement())\n}",
+        "good": "model Invoice {\n  id Int @id @default(autoincrement())\n  invoiceNumber String? @unique // assigned at issue from invoice_counters\n}"
+      }
+    },
+    {
+      "id": "tax-rate-hardcoded",
+      "severity": "medium",
+      "files": "^(?!.*(?:prompt|example|fixture|seed|mock|i18n|locale)).*\\.(m?[jt]sx?|py|rb|php|go|cs|java|kt)$",
+      "flags": "i",
+      "match": "\\b(tva|vat|tax|gst|taxe)_?(rate|taux)?\\w*\\s*[:=]\\s*(0?\\.(19|09|2|20|21|07|05|1)|19|9|20)\\s*[;,\\n)]",
+      "unless": "valid_?from|effective_?from|validFrom|effectiveFrom|valid_until|tax_rates",
+      "message": "Tax rate is a constant in code: a rate change silently rewrites old invoices on reprint and needs a deploy to fix new ones.",
+      "fix": "Load rates from a dated table (code, rate, valid_from, valid_to), choose by invoice date, and copy the rate onto each invoice line.",
+      "see": "invoicing-tax-dz.md",
+      "examples": {
+        "path": "src/billing/tax.js",
+        "bad": "const TVA_RATE = 0.19;\nexport const tax = (net) => Math.round(net * TVA_RATE);",
+        "good": "const rate = await rates.at('TVA19', invoice.issueDate); // tax_rates(code, rate, valid_from, valid_to)\nexport const tax = (net) => taxByRate(net, rate);"
+      }
+    },
+    {
+      "id": "issued-invoice-deleted",
+      "severity": "high",
+      "files": "^(?!.*(?:seed|console|fixture|factor(?:y|ies)|/dev/)).*\\.(m?[jt]s|py|rb|php|go|sql)$",
+      "flags": "i",
+      "match": "DELETE\\s+FROM\\s+[\"`]?invoices?[\"`]?\\b|\\bInvoice\\.objects\\.[^\\n]{0,80}\\.delete\\(\\)|\\binvoice\\.(delete|destroy)\\(\\)|\\bprisma\\.invoice\\.delete(Many)?\\(|\\bInvoice\\.(destroy|delete_all)\\b",
+      "unless": "draft|brouillon",
+      "message": "Invoices are deleted without any draft-only guard: an issued invoice and its legal number disappear, breaking the gapless series and the audit trail.",
+      "fix": "Allow deletion of drafts only (status = 'draft' in the WHERE). Cancel issued invoices with a credit note that references them; the number stays.",
+      "see": "invoicing-tax-dz.md",
+      "examples": {
+        "path": "api/views/invoices.py",
+        "bad": "def destroy(request, pk):\n    Invoice.objects.filter(pk=pk).delete()",
+        "good": "def destroy(request, pk):\n    Invoice.objects.filter(pk=pk, status='draft').delete()"
+      }
+    },
+    {
+      "id": "decimal-from-float-literal",
+      "severity": "medium",
+      "files": "\\.py$",
+      "match": "\\bDecimal\\(\\s*(-?\\d+\\.\\d+|float\\()",
+      "message": "Decimal built from a float carries the binary error (Decimal(0.1) is 0.1000000000000000055...), so tax and FX amounts drift by a unit.",
+      "fix": "Build Decimals from strings or integers (Decimal('0.19'), Decimal(minor) / 100) and quantize with an explicit rounding mode.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "billing/tax.py",
+        "bad": "RATE = Decimal(0.19)\ntax = (base * RATE).quantize(Decimal('1'))",
+        "good": "RATE = Decimal('0.19')\ntax = (base * RATE).quantize(Decimal('1'), rounding=ROUND_HALF_EVEN)"
+      }
+    },
+    {
+      "id": "wallet-check-then-debit",
+      "severity": "high",
+      "files": "\\.(m?[jt]s|py)$",
+      "flags": "i",
+      "match": "if\\s*\\(?\\s*[\\w.\\[\\]'\"]{0,40}balance\\w*\\s*(<|>=)\\s*[\\w.]+[\\s\\S]{0,300}?(INSERT\\s+INTO|\\.create\\(|\\.save\\(|\\.update\\(|\\.insert\\(|\\.decrement\\(|balance\\s*-=)",
+      "unless": "FOR UPDATE|select_for_update|forUpdate|pg_advisory|debits_must_not_exceed_credits|allow_negative|SERIALIZABLE|\\.lock\\(",
+      "message": "Balance is read, compared, then debited without a lock: two concurrent spends both pass the check and the wallet goes negative.",
+      "fix": "Lock the balance row (SELECT ... FOR UPDATE) or post with a database-side non-negative check in the same transaction, and treat a failed check as insufficient funds.",
+      "see": "ledger-schema-postgres.md",
+      "examples": {
+        "path": "src/wallet/spend.ts",
+        "bad": "const w = await db.wallet.findUnique({ where: { userId } });\nif (w.balance < amount) throw new Error('insufficient');\nawait db.posting.create({ data: { walletId: w.id, amount: -amount } });",
+        "good": "await db.$transaction(async (tx) => {\n  const [w] = await tx.$queryRaw`SELECT balance FROM wallets WHERE user_id = ${userId} FOR UPDATE`;\n  if (w.balance < amount) throw new Error('insufficient');\n  await tx.posting.create({ data: { walletId: w.id, amount: -amount } });\n});"
+      }
+    },
+    {
+      "id": "fiscal-year-from-utc-clock",
+      "severity": "low",
+      "files": "\\.(m?[jt]s|py)$",
+      "flags": "i",
+      "when": "invoice|facture|fiscal|series",
+      "match": "(fiscal_?year|fiscalYear|series|exercice)\\w*\\s*[:=]\\s*(new Date\\(\\)\\.get(UTC)?FullYear\\(\\)|datetime\\.utcnow\\(\\)\\.year|datetime\\.now\\(\\)\\.year|date\\.today\\(\\)\\.year)",
+      "message": "Fiscal year taken from the server clock: invoices issued around midnight on 31 December land in the wrong yearly series.",
+      "fix": "Derive the fiscal year from the issue date in the legal entity's time zone (e.g. Africa/Algiers) and the entity's fiscal calendar.",
+      "see": "invoicing-tax-dz.md",
+      "examples": {
+        "path": "src/invoices/issue.ts",
+        "bad": "const fiscalYear = new Date().getFullYear();",
+        "good": "const fiscalYear = fiscalYearOf(issueDate, entity.timeZone); // Temporal / date-fns-tz in Africa/Algiers"
+      }
+    },
+    {
+      "id": "tax-rounded-in-float",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|py|php)$",
+      "match": "\\bround\\(\\s*[\\w.\\[\\]'\"]{1,40}\\s*\\*\\s*[\\w.\\[\\]'\"]{0,30}(?:tax|tva|vat|taux)\\w*[\\w.\\[\\]'\"]{0,10}\\s*,\\s*2\\s*\\)|\\(\\s*[\\w.]{1,40}\\s*\\*\\s*[\\w.]{0,30}(?:tax|tva|vat|taux)\\w*\\s*\\)\\s*\\.toFixed\\(\\s*2\\s*\\)|Math\\.round\\(\\s*[\\w.]{1,40}\\s*\\*\\s*\\(?\\s*[\\w.]{0,30}(?:tax|tva|vat|taux)\\w*[^()\\n]{0,20}\\)?\\s*\\*\\s*100\\s*\\)\\s*/\\s*100|\\(\\s*\\$[\\w>-]{1,40}\\s*/\\s*100\\s*\\)\\s*\\*\\s*\\$[\\w>-]{0,40}(?:rate|tax)\\w*",
+      "unless": "Decimal|quantize|dinero|big\\.js|decimal\\.js|bigint|BigInt",
+      "message": "Tax computed on floats and rounded via round()/toFixed/Math.round(x*100)/100: .005 cases drift by a cent and negatives round asymmetrically.",
+      "fix": "Compute on integer minor units (or Decimal) and round once with the documented mode: Decimal.quantize(ROUND_HALF_UP) or an integer half-up helper.",
+      "see": "invoicing-tax-dz.md",
+      "examples": {
+        "path": "billing/tax.py",
+        "bad": "line_tax = round(line.net * tax_rate, 2)",
+        "good": "line_tax = (Decimal(line.net_minor) * tax_rate).quantize(Decimal(1), rounding=ROUND_HALF_UP)"
+      },
+      "when": "tax|tva|vat|Tax|TVA|VAT"
+    },
+    {
+      "id": "journal-table-no-idempotency-key",
+      "severity": "medium",
+      "files": "\\.(sql|prisma)$",
+      "match": "CREATE TABLE\\s+(?:IF NOT EXISTS\\s+)?[\"\\w.]{0,40}?(?:journal_entries|ledger_entries|ledger_transactions|journal_transactions)\\b[\"]?\\s*\\((?:(?!idempotency|external_id|source_ref|source_id|reference|UNIQUE|unique)[^;]){0,3000};|model\\s+(?:JournalEntry|LedgerEntry|LedgerTransaction)\\s*\\{(?:(?!idempotency|externalId|sourceRef|@unique|@@unique)[^}]){0,2000}\\}",
+      "message": "Journal table has no unique source/idempotency key: webhook retries and re-run imports post the same money twice.",
+      "fix": "Add idempotency_key text NOT NULL with UNIQUE (entity_id, idempotency_key), filled from the source event id (webhook id, payout id, invoice id + action).",
+      "see": "ledger-schema-postgres.md",
+      "examples": {
+        "path": "db/migrations/001_ledger.sql",
+        "bad": "CREATE TABLE journal_entries (\n  id uuid PRIMARY KEY,\n  effective_date date NOT NULL,\n  memo text\n);",
+        "good": "CREATE TABLE journal_entries (\n  id uuid PRIMARY KEY,\n  entity_id bigint NOT NULL,\n  idempotency_key text NOT NULL,\n  effective_date date NOT NULL,\n  UNIQUE (entity_id, idempotency_key)\n);"
+      }
+    }
+  ]
+}

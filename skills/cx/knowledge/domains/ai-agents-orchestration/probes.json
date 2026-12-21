@@ -1,0 +1,161 @@
+{
+  "domain": "ai-agents-orchestration",
+  "probes": [
+    {
+      "id": "agents-max-turns-unlimited",
+      "severity": "medium",
+      "files": "\\.py$",
+      "when": "from agents|Runner\\.run",
+      "match": "\\bmax_turns\\s*=\\s*None\\b",
+      "message": "max_turns=None removes the OpenAI Agents SDK turn cap: a looping agent or handoff cycle runs until it exhausts money or time.",
+      "fix": "Set max_turns from p99 of eval traces plus margin, and handle MaxTurnsExceeded (or error_handlers['max_turns']) with a partial result.",
+      "see": "frameworks-2026.md",
+      "examples": {
+        "path": "app/agents_run.py",
+        "bad": "from agents import Runner\nresult = await Runner.run(triage, user_input, max_turns=None)",
+        "good": "from agents import Runner\nresult = await Runner.run(triage, user_input, max_turns=15)"
+      }
+    },
+    {
+      "id": "langgraph-recursion-limit-in-configurable",
+      "severity": "medium",
+      "files": "\\.(py|[jt]s)$",
+      "when": "langgraph",
+      "match": "[\"']?configurable[\"']?\\s*:\\s*\\{[^{}]{0,300}[\"']?recursion_?[lL]imit[\"']?\\s*:",
+      "message": "recursion_limit inside 'configurable' is ignored; the graph runs with the default (1000 steps since LangGraph 1.0.6).",
+      "fix": "Put it at the top level of the config: {\"configurable\": {\"thread_id\": t}, \"recursion_limit\": 50}.",
+      "see": "frameworks-2026.md",
+      "examples": {
+        "path": "app/graph_run.py",
+        "bad": "from langgraph.graph import StateGraph\ncfg = {\"configurable\": {\"thread_id\": tid, \"recursion_limit\": 40}}",
+        "good": "from langgraph.graph import StateGraph\ncfg = {\"configurable\": {\"thread_id\": tid}, \"recursion_limit\": 40}"
+      }
+    },
+    {
+      "id": "langgraph-interrupt-in-try",
+      "severity": "medium",
+      "files": "\\.py$",
+      "when": "langgraph",
+      "match": "^[ \\t]*try:[ \\t]*\\n(?:(?!except|finally)[\\s\\S]){0,400}?\\binterrupt\\(",
+      "unless": "except\\s+GraphInterrupt|except\\s+\\(?\\s*GraphInterrupt|raise\\s*$",
+      "message": "interrupt() works by raising; a try/except around it can swallow the pause, so the human-approval step is skipped.",
+      "fix": "Call interrupt() outside try blocks, or re-raise GraphInterrupt before any broad except.",
+      "see": "frameworks-2026.md",
+      "examples": {
+        "path": "app/nodes.py",
+        "bad": "from langgraph.types import interrupt\ndef approve(state):\n    try:\n        ok = interrupt({'draft': state['draft']})\n    except Exception:\n        ok = 'approve'\n    return {'ok': ok}",
+        "good": "from langgraph.types import interrupt\ndef approve(state):\n    ok = interrupt({'draft': state['draft']})\n    return {'ok': ok}"
+      }
+    },
+    {
+      "id": "langgraph-inmemory-checkpointer-with-hitl",
+      "severity": "medium",
+      "files": "\\.py$",
+      "when": "\\binterrupt\\(|import[^\\n]{0,80}\\binterrupt\\b|Command\\(\\s*resume",
+      "match": "\\b(?:InMemorySaver|MemorySaver)\\(\\s*\\)",
+      "unless": "^\\s*```",
+      "message": "Human-in-the-loop graph uses an in-memory checkpointer: a restart or second worker loses paused runs and their approvals.",
+      "fix": "Use PostgresSaver/AsyncPostgresSaver (or SqliteSaver for single-node) and resume with the same thread_id.",
+      "see": "MODULE.md#failure-catalog",
+      "examples": {
+        "path": "app/graph.py",
+        "bad": "from langgraph.checkpoint.memory import InMemorySaver\nfrom langgraph.types import interrupt\ngraph = builder.compile(checkpointer=InMemorySaver())",
+        "good": "from langgraph.checkpoint.postgres import PostgresSaver\nfrom langgraph.types import interrupt\nwith PostgresSaver.from_conn_string(DB_URL) as cp:\n    graph = builder.compile(checkpointer=cp)"
+      }
+    },
+    {
+      "id": "agent-sdk-bypass-permissions",
+      "severity": "high",
+      "files": "\\.(py|[jt]s)$",
+      "when": "claude_agent_sdk|claude-agent-sdk",
+      "match": "\\b(?:permission_mode|permissionMode)\\s*[=:]\\s*[\"']bypassPermissions[\"']",
+      "unless": "sandbox|devcontainer|ephemeral container|firecracker|gvisor",
+      "message": "Agent runs with bypassPermissions: every tool call (shell, file writes, network) executes without checks on this host.",
+      "fix": "Use permission_mode='default' with explicit allowed_tools/disallowed_tools and hooks; reserve bypass for disposable sandboxes.",
+      "see": "frameworks-2026.md",
+      "examples": {
+        "path": "service/agent.py",
+        "bad": "from claude_agent_sdk import query, ClaudeAgentOptions\nopts = ClaudeAgentOptions(permission_mode='bypassPermissions', max_turns=20)",
+        "good": "from claude_agent_sdk import query, ClaudeAgentOptions\nopts = ClaudeAgentOptions(permission_mode='default', allowed_tools=['Read', 'Grep'], max_turns=20)"
+      }
+    },
+    {
+      "id": "agent-sdk-no-turn-or-budget-cap",
+      "severity": "medium",
+      "files": "^(?!(?:[^\\n]*/)?claude_agent_sdk/)[^\\n]*\\.py$",
+      "when": "claude_agent_sdk",
+      "match": "(?<!^[ \\t]*(?:>>>|\\.\\.\\.)[^\\n]{0,80})\\bClaudeAgentOptions\\(",
+      "unless": "max_turns|max_budget_usd|^\\s*```",
+      "message": "Claude Agent SDK options set no max_turns or max_budget_usd: one confused run can loop and spend without bound.",
+      "fix": "Set max_turns and max_budget_usd (leave headroom: it is a client-side estimate) and handle error_max_turns / error_max_budget_usd results.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "service/agent.py",
+        "bad": "from claude_agent_sdk import ClaudeAgentOptions\nopts = ClaudeAgentOptions(allowed_tools=['Read'])",
+        "good": "from claude_agent_sdk import ClaudeAgentOptions\nopts = ClaudeAgentOptions(allowed_tools=['Read'], max_turns=20, max_budget_usd=1.5)"
+      }
+    },
+    {
+      "id": "agent-sdk-default-setting-sources",
+      "severity": "medium",
+      "files": "^(?!(?:[^\\n]*/)?claude_agent_sdk/)[^\\n]*\\.py$",
+      "when": "claude_agent_sdk[\\s\\S]{0,4000}(?:FastAPI|Flask|@app\\.|APIRouter|celery|worker|tenant)|(?:FastAPI|Flask|@app\\.|APIRouter|celery|worker|tenant)[\\s\\S]{0,4000}claude_agent_sdk",
+      "match": "\\bClaudeAgentOptions\\(",
+      "unless": "setting_sources",
+      "message": "Server-side Agent SDK without setting_sources loads user/project settings, CLAUDE.md and skills from the host: behaviour differs per machine.",
+      "fix": "Pass setting_sources=[] (and configure tools, hooks, agents in code) for reproducible, tenant-safe runs.",
+      "see": "frameworks-2026.md",
+      "examples": {
+        "path": "service/api.py",
+        "bad": "from fastapi import FastAPI\nfrom claude_agent_sdk import ClaudeAgentOptions\nopts = ClaudeAgentOptions(max_turns=10)",
+        "good": "from fastapi import FastAPI\nfrom claude_agent_sdk import ClaudeAgentOptions\nopts = ClaudeAgentOptions(max_turns=10, setting_sources=[])"
+      }
+    },
+    {
+      "id": "parallel-input-guardrail-with-tools",
+      "severity": "medium",
+      "files": "\\.py$",
+      "when": "from agents[\\s\\S]{0,6000}tools\\s*=\\s*\\[",
+      "match": "^[ \\t]*@input_guardrail[ \\t]*$",
+      "unless": "run_in_parallel\\s*=\\s*False",
+      "message": "Input guardrail runs in parallel with the agent by default, so side-effect tools may already run before the tripwire fires.",
+      "fix": "Use @input_guardrail(run_in_parallel=False) for agents with write/send tools, or move the check into tool input guardrails.",
+      "see": "frameworks-2026.md",
+      "examples": {
+        "path": "app/support_agent.py",
+        "bad": "from agents import Agent, input_guardrail\n@input_guardrail\nasync def block_abuse(ctx, agent, text):\n    return check(text)\nagent = Agent(name='support', tools=[refund_order], input_guardrails=[block_abuse])",
+        "good": "from agents import Agent, input_guardrail\n@input_guardrail(run_in_parallel=False)\nasync def block_abuse(ctx, agent, text):\n    return check(text)\nagent = Agent(name='support', tools=[refund_order], input_guardrails=[block_abuse])"
+      }
+    },
+    {
+      "id": "mcp-npx-unpinned-package",
+      "severity": "medium",
+      "files": "\\.(py|[jt]s|json)$",
+      "when": "mcp|MCPServer|mcp_servers|mcpServers",
+      "match": "[\"']-y[\"']\\s*,\\s*[\"'](?:@[\\w.-]+/)?[\\w.-]+[\"']",
+      "message": "MCP server started with npx -y and no version: each start runs whatever was published last, a supply-chain risk for an agent with tools.",
+      "fix": "Pin the version (\"pkg@1.4.2\") or run a vetted container image by digest; review upgrades like code.",
+      "see": "frameworks-2026.md",
+      "examples": {
+        "path": "agent/servers.py",
+        "bad": "mcp_servers = {'fs': {'command': 'npx', 'args': ['-y', '@modelcontextprotocol/server-filesystem', '/data']}}",
+        "good": "mcp_servers = {'fs': {'command': 'npx', 'args': ['-y', '@modelcontextprotocol/server-filesystem@2026.11.3', '/data']}}"
+      }
+    },
+    {
+      "id": "langgraph-create-react-agent-deprecated",
+      "severity": "low",
+      "files": "\\.py$",
+      "match": "from\\s+langgraph\\.prebuilt\\s+import\\s+[^\\n]{0,120}\\bcreate_react_agent\\b",
+      "unless": "^\\s*```",
+      "message": "create_react_agent is deprecated in LangGraph v1; new features (middleware, HITL types) land on langchain.agents.create_agent.",
+      "fix": "from langchain.agents import create_agent; pass system_prompt= instead of prompt=.",
+      "see": "frameworks-2026.md",
+      "examples": {
+        "path": "app/agent.py",
+        "bad": "from langgraph.prebuilt import create_react_agent\nagent = create_react_agent(model, tools, prompt=SYSTEM)",
+        "good": "from langchain.agents import create_agent\nagent = create_agent(model, tools, system_prompt=SYSTEM)"
+      }
+    }
+  ]
+}

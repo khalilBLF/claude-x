@@ -1,0 +1,168 @@
+{
+  "domain": "privacy-compliance",
+  "probes": [
+    {
+      "id": "log-request-body",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|py|rb|php|go)$",
+      "match": "\\b(console\\.(log|info|debug|warn|error)|logger\\.(info|debug|warn|warning|error)|log\\.(info|debug|warn|error)|logging\\.(info|debug|warning|error)|print)\\(\\s*[^)\\n]{0,80}?\\b(req|request)\\.(body|headers|data|POST|form|json\\(\\)|get_json\\(\\))(?![.\\[\\w])",
+      "unless": "redact|scrub",
+      "message": "Whole request body/headers are logged: passwords, tokens, emails and phones land in log storage that many people and vendors can read.",
+      "fix": "Log ids and an allowlist of fields; configure logger redaction (pino redact, structlog processor) for headers and personal fields.",
+      "see": "pii-logs-retention.md",
+      "examples": {
+        "path": "src/routes/signup.ts",
+        "bad": "app.post('/signup', (req, res) => {\n  console.log('signup payload', req.body);\n});",
+        "good": "app.post('/signup', (req, res) => {\n  logger.info({ plan: req.body.plan }, 'signup');\n});"
+      }
+    },
+    {
+      "id": "pii-field-in-log",
+      "severity": "medium",
+      "files": "^(?!.*(?:^|/)(?:seeds?|seeders?|fixtures?)/)(?!.*seed[^/]*\\.[a-z]+$).*\\.(m?[jt]sx?|py|rb|php|go|kt|java|cs|dart|swift)$",
+      "match": "\\b(console\\.(log|info|debug|warn|error)|logger\\.(info|debug|warn|warning|error)|log\\.(info|debug|warn|error|d|i|w|e)|logging\\.(info|debug|warning|error)|Log\\.(d|i|w|e)|print)\\((?:[^;\\n]{0,160}?(?:\\$\\{|#\\{|\\{|,|\\+))?\\s*[\\w.\\[\\]]{0,60}?[\\w\\])]\\.(email|phone|phoneNumber|phone_number|password|nationalId|national_id|nin|dateOfBirth|date_of_birth|birthDate|iban)\\b",
+      "unless": "maskEmail|maskPhone|maskPii|redact",
+      "message": "A personal field (email, phone, password, national id, birth date) is written to logs, where it outlives the database record and escapes deletion.",
+      "fix": "Log the user id instead (or a masked value via a helper); keep personal fields out of log lines and error messages.",
+      "see": "pii-logs-retention.md",
+      "examples": {
+        "path": "app/services/auth.py",
+        "bad": "logging.info(f\"password reset requested for {user.email}\")",
+        "good": "logging.info(\"password reset requested\", extra={\"user_id\": user.id})"
+      }
+    },
+    {
+      "id": "sentry-send-default-pii",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|py|rb|php|go|dart|kt|swift)$",
+      "match": "sendDefaultPii\\s*:\\s*true|send_default_pii\\s*=\\s*True|send_default_pii\\s*:\\s*true",
+      "message": "Error tracking is set to send default PII: IPs, cookies, user data and request bodies go to the vendor with every error.",
+      "fix": "Leave sendDefaultPii off (the default), attach only a pseudonymous user id, and scrub events in beforeSend / before_send.",
+      "see": "pii-logs-retention.md",
+      "examples": {
+        "path": "src/instrument.ts",
+        "bad": "Sentry.init({ dsn, sendDefaultPii: true, tracesSampleRate: 0.1 });",
+        "good": "Sentry.init({ dsn, tracesSampleRate: 0.1, beforeSend: scrubEvent });"
+      }
+    },
+    {
+      "id": "session-replay-unmasked",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|vue|svelte|html?|dart|kt|swift)$",
+      "match": "\\b(maskAllText|maskAllInputs|blockAllMedia|mask_all_text|mask_all_inputs)[\"']?\\s*[:=]\\s*(false|False)\\b",
+      "message": "Session replay records unmasked text or inputs: passwords, ID numbers, addresses and messages are uploaded to the replay vendor.",
+      "fix": "Keep masking on (maskAllText/maskAllInputs true, blockAllMedia true) and unmask only specific non-personal elements by selector.",
+      "see": "pii-logs-retention.md",
+      "examples": {
+        "path": "src/sentry.client.ts",
+        "bad": "Sentry.replayIntegration({ maskAllText: false, blockAllMedia: false });",
+        "good": "Sentry.replayIntegration({ maskAllText: true, blockAllMedia: true, unmask: ['.public-price'] });"
+      }
+    },
+    {
+      "id": "analytics-without-consent",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|vue|svelte|html?)$",
+      "match": "gtag\\(\\s*['\"]config['\"]|fbq\\(\\s*['\"]init['\"]|\\bposthog\\.init\\(|\\bmixpanel\\.init\\(|\\bamplitude\\.init\\(|\\bttq\\.load\\(",
+      "unless": "consent|opt_out_capturing_by_default|optOut|opt_out|Cookiebot|OneTrust|cookieyes|axeptio|tarteaucitron|klaro",
+      "message": "Analytics/ads tracking starts with no consent check in sight: data leaves before the user chooses, which cookie/ePrivacy rules forbid.",
+      "fix": "Default consent to denied (consent mode, opt_out_capturing_by_default) and initialise or update trackers only after an opt-in from the banner.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/analytics.ts",
+        "bad": "posthog.init(KEY, { api_host: HOST });",
+        "good": "posthog.init(KEY, { api_host: HOST, opt_out_capturing_by_default: true });\nif (consent.analytics) posthog.opt_in_capturing();"
+      }
+    },
+    {
+      "id": "consent-default-granted",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|vue|svelte|html?)$",
+      "match": "gtag\\(\\s*['\"]consent['\"]\\s*,\\s*['\"]default['\"]\\s*,\\s*\\{[^}]{0,300}?(analytics_storage|ad_storage|ad_user_data|ad_personalization)['\"]?\\s*:\\s*['\"]granted",
+      "message": "Consent mode defaults to granted before the user decides: tags store and send data as if the visitor had accepted.",
+      "fix": "Set every consent type to 'denied' in the default call and switch to 'granted' only in gtag('consent','update') after an opt-in.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "public/index.html",
+        "bad": "gtag('consent', 'default', { analytics_storage: 'granted', ad_storage: 'denied' });",
+        "good": "gtag('consent', 'default', { analytics_storage: 'denied', ad_storage: 'denied', ad_user_data: 'denied', ad_personalization: 'denied' });"
+      }
+    },
+    {
+      "id": "pii-in-url",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|py|rb|php|go|kt|java|dart|swift)$",
+      "match": "[?&](email|phone|tel|mobile|nin|national_id|nationalId|dob|birth_?date)=(\\$\\{|['\"]\\s*\\+|\\{[a-z_])",
+      "flags": "i",
+      "message": "Personal data is put in a URL query string: it is copied into access logs, browser history, referrers and analytics tools.",
+      "fix": "Send it in a POST body (or path-less opaque token) and look the person up server-side; strip query strings from logs.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/api/client.ts",
+        "bad": "const r = await fetch(`/api/customers/lookup?phone=${phone}`);",
+        "good": "const r = await fetch('/api/customers/lookup', { method: 'POST', body: JSON.stringify({ phone }) });"
+      }
+    },
+    {
+      "id": "erasure-soft-delete-only",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s|py|rb|php|go|kt|java|cs)$",
+      "match": "\\b(deleteAccount|delete_account|deleteUser|delete_user|eraseUser|erase_user|forgetUser|forget_user|handleErasure|handle_erasure)\\w*\\s*[(=:][\\s\\S]{0,400}?\\b(deleted_?[aA]t|is_?[dD]eleted)\\b[\"']?\\s*[:=]",
+      "unless": "anonymi[sz]e|scrub|purge|redact|hardDelete|hard_delete|DELETE FROM|\\.destroy\\(|deleteMany|\\.delete\\(\\s*\\{|erasure_?[tT]ask|erasureQueue",
+      "message": "Account deletion only sets a deleted flag: personal data stays in the row, search, analytics and processors, so erasure requests are not honoured.",
+      "fix": "Hard-delete or anonymize personal fields, enqueue per-system erasure tasks (search, files, analytics, vendors), and keep only legally required records.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "src/users/service.ts",
+        "bad": "export async function deleteAccount(userId: string) {\n  await prisma.user.update({ where: { id: userId }, data: { deletedAt: new Date() } });\n}",
+        "good": "export async function deleteAccount(userId: string) {\n  await prisma.user.update({ where: { id: userId }, data: { deletedAt: new Date(), email: null, phone: null } });\n  await anonymizeOrders(userId);\n}"
+      }
+    },
+    {
+      "id": "pii-interpolated-into-llm-prompt",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s|py)$",
+      "flags": "i",
+      "when": "openai|anthropic|@ai-sdk|generateText|streamText|chat\\.completions|messages\\.create|langchain|ChatPromptTemplate|ollama",
+      "match": "(\\$\\{\\s*|\\{\\s*)(user|customer|client|patient|member|profile|contact)(\\??\\.|\\[['\"])(email|phone|phone_?number|mobile|address|dob|date_?of_?birth|birth_?date|national_?id|nin|ssn|passport)(['\"]\\])?\\s*\\}",
+      "message": "Personal identifiers (email, phone, address, ids) are interpolated into an LLM prompt: they reach the provider, its retention and your prompt traces.",
+      "fix": "Send only what the task needs; replace identifiers with tokens ([EMAIL_1]) mapped server-side and re-identify in the output; list the provider as a processor.",
+      "see": "ai-features-privacy.md",
+      "examples": {
+        "path": "src/ai/summarize.ts",
+        "bad": "import OpenAI from 'openai';\nconst prompt = `Summarize the ticket for ${customer.email} living at ${customer.address}: ${ticket.body}`;\nawait client.chat.completions.create({ model, messages: [{ role: 'user', content: prompt }] });",
+        "good": "import OpenAI from 'openai';\nconst prompt = `Summarize the ticket for [CUSTOMER_1]: ${redact(ticket.body)}`;\nawait client.chat.completions.create({ model, messages: [{ role: 'user', content: prompt }] });"
+      }
+    },
+    {
+      "id": "analytics-event-with-pii",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|py|swift|kt|dart)$",
+      "match": "\\b(posthog\\.capture|mixpanel\\.track|amplitude\\.track|analytics\\.track|segment\\.track|logEvent|posthog\\.identify|mixpanel\\.identify|analytics\\.identify)\\([^)\\n]{0,200}(['\"]?\\b(email|phone|phone_?number|full_?name|address)['\"]?\\s*:|\\.email\\s*[,)])",
+      "flags": "i",
+      "message": "Email, phone or name sent to an analytics vendor as an event property or user id: personal data copied to a third party, hard to erase or export.",
+      "fix": "Identify users by an opaque internal id; keep contact data in your own database; send only non-identifying properties.",
+      "see": "pii-logs-retention.md",
+      "examples": {
+        "path": "src/lib/track.ts",
+        "bad": "posthog.capture('signup_completed', { plan: 'pro', email: user.email });",
+        "good": "posthog.capture('signup_completed', { plan: 'pro' });"
+      }
+    },
+    {
+      "id": "plain-hash-called-anonymization",
+      "severity": "low",
+      "files": "\\.(m?[jt]sx?|py)$",
+      "match": "anonymi[sz]e\\w{0,20}\\s*[(=:](?:(?!\\bdef\\s|\\bfunction\\s|\\bexport\\s)[\\s\\S]){0,160}?\\b(createHash\\(\\s*['\"](md5|sha1|sha256)['\"]|hashlib\\.(md5|sha1|sha256)\\()",
+      "unless": "createHmac|hmac\\.new",
+      "message": "A plain hash of an identifier is called anonymisation: emails and phones are re-identified by hashing candidate lists, so the data is still personal data.",
+      "fix": "Treat it as pseudonymisation (same GDPR duties) and use a keyed HMAC with a secret key; for anonymisation drop or aggregate the identifier.",
+      "see": "pii-logs-retention.md",
+      "examples": {
+        "path": "src/privacy/anon.ts",
+        "bad": "export function anonymizeEmail(email: string) {\n  return createHash('sha256').update(email.trim().toLowerCase()).digest('hex');\n}",
+        "good": "export function pseudonymizeEmail(email: string) {\n  return createHmac('sha256', key).update(email.trim().toLowerCase()).digest('hex');\n}"
+      }
+    }
+  ]
+}

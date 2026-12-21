@@ -1,0 +1,175 @@
+{
+  "domain": "cryptography-engineering",
+  "probes": [
+    {
+      "id": "ecb-mode-encryption",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|cjs|py|go|java|kt|cs|rb|php|rs)$",
+      "match": "\\baes-(128|192|256)-ecb\\b|['\\\"]AES/ECB/|Cipher\\.getInstance\\(\\s*\\\"AES\\\"\\s*\\)|\\bMODE_ECB\\b|modes\\.ECB\\(\\)|CipherMode\\.ECB\\b|NewECBEncrypter",
+      "message": "Block cipher in ECB mode (Java's \"AES\" defaults to it): equal plaintext blocks give equal ciphertext and nothing detects tampering.",
+      "fix": "Use an AEAD: AES-256-GCM with a random 12-byte nonce per message (Java \"AES/GCM/NoPadding\"), ChaCha20-Poly1305, or a Tink/libsodium AEAD.",
+      "see": "MODULE.md#defaults",
+      "examples": {
+        "path": "src/main/java/acme/Crypto.java",
+        "bad": "Cipher c = Cipher.getInstance(\"AES\");\nc.init(Cipher.ENCRYPT_MODE, key);\n",
+        "good": "Cipher c = Cipher.getInstance(\"AES/GCM/NoPadding\");\nc.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(128, iv));\n"
+      }
+    },
+    {
+      "id": "static-iv-or-nonce",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|cjs|py|go|java|kt|cs|rb|php|rs)$",
+      "match": "createCipheriv\\(\\s*[^,]{1,60},\\s*[^,]{1,120},\\s*(Buffer\\.alloc\\(\\s*\\d+\\s*\\)|Buffer\\.from\\(\\s*['\\\"`]|['\\\"`][^'\\\"`]{8,}['\\\"`]|new Uint8Array\\(\\s*\\d+\\s*\\))|\\b(iv|nonce|IV|NONCE)\\s*=\\s*(b['\\\"][^'\\\"\\n]{0,64}['\\\"]|bytes\\(\\s*\\d+\\s*\\)|bytearray\\(\\s*\\d+\\s*\\)|b['\\\"]\\\\x00)|\\b(iv|nonce)\\s*:\\s*new Uint8Array\\(\\s*\\d+\\s*\\)|new (IvParameterSpec|GCMParameterSpec)\\(\\s*(\\d+\\s*,\\s*)?new byte\\[\\s*\\d+\\s*\\]\\s*\\)|\\.encrypt\\(\\s*(?:b['\"](?:\\\\x00){4,}['\"]|b['\"]\\\\x00['\"]\\s*\\*\\s*\\d+|bytes\\(\\s*\\d+\\s*\\))\\s*,|\\.Seal\\(\\s*[^,()]{1,40},\\s*make\\(\\[\\]byte,",
+      "message": "Constant IV/nonce: with GCM or ChaCha one reuse leaks plaintext XORs and lets attackers forge messages; with CBC it reveals equal prefixes.",
+      "fix": "Generate a fresh random nonce per message (randomBytes(12), os.urandom(12), SecureRandom) and store it with the ciphertext; or use XChaCha20/GCM-SIV.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/crypto.ts",
+        "bad": "const c = createCipheriv('aes-256-gcm', key, Buffer.alloc(12));\n",
+        "good": "const iv = randomBytes(12);\nconst c = createCipheriv('aes-256-gcm', key, iv);\n"
+      }
+    },
+    {
+      "id": "node-createcipher-without-iv",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|cjs)$",
+      "match": "\\bcreate(Cipher|Decipher)\\(\\s*['\\\"`]",
+      "message": "crypto.createCipher/createDecipher derive the key with one MD5 pass and no IV; they were removed in Node 22, so the code is weak or crashes.",
+      "fix": "Use createCipheriv('aes-256-gcm', key32, randomBytes(12)) with a real 32-byte key (from KMS or HKDF/Argon2id), setAAD and getAuthTag.",
+      "see": "primitives-and-libraries.md",
+      "examples": {
+        "path": "lib/encrypt.js",
+        "bad": "const cipher = crypto.createCipher('aes-256-cbc', password);\n",
+        "good": "const cipher = crypto.createCipheriv('aes-256-gcm', key, crypto.randomBytes(12));\n"
+      }
+    },
+    {
+      "id": "pbkdf2-low-iterations",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|cjs|py|go|java|kt|cs|rb|php|rs)$",
+      "match": "pbkdf2(Sync)?\\(\\s*[^,]{1,80},\\s*[^,]{1,80},\\s*\\d{1,5}\\s*,|pbkdf2_hmac\\(\\s*['\\\"]\\w+['\\\"]\\s*,\\s*[^,]{1,80},\\s*[^,]{1,80},\\s*\\d{1,5}\\s*[,)]|PBKDF2HMAC\\([^)]{0,200}iterations\\s*=\\s*\\d{1,5}\\b|Rfc2898DeriveBytes(\\.Pbkdf2)?\\([^)]{0,160},\\s*\\d{1,5}\\s*[,)]|PBEKeySpec\\([^)]{0,120},\\s*\\d{1,5}\\s*,",
+      "message": "PBKDF2 with under 100,000 iterations: a leaked hash or encrypted blob is brute-forced on GPUs at billions of guesses per second.",
+      "fix": "Prefer Argon2id for passwords; if PBKDF2 is required (FIPS), use HMAC-SHA256 with 600,000 iterations (SHA-512: 220,000) and store the count.",
+      "see": "primitives-and-libraries.md",
+      "examples": {
+        "path": "app/security.py",
+        "bad": "dk = hashlib.pbkdf2_hmac('sha256', password, salt, 10000)\n",
+        "good": "dk = hashlib.pbkdf2_hmac('sha256', password, salt, 600_000)\n"
+      }
+    },
+    {
+      "id": "bcrypt-cost-too-low",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|cjs|py|go|java|kt|cs|rb|php|rs)$",
+      "match": "bcrypt\\w*\\.(hash|hashSync|genSalt|genSaltSync)\\(\\s*([^,()]{1,80},\\s*)?[4-9]\\s*[,)]|gensalt\\(\\s*(rounds\\s*=\\s*)?[4-9]\\s*\\)|GenerateFromPassword\\([^)]{0,120},\\s*[4-9]\\s*\\)|BCrypt\\.(HashPassword|GenerateSalt)\\([^)]{0,80},?\\s*[4-9]\\s*\\)",
+      "message": "bcrypt cost below 10: each guess is cheap enough that leaked hashes of common passwords fall quickly.",
+      "fix": "Use cost >= 10 (measure ~ 100 ms per hash on prod hardware) or move to Argon2id; rehash on next login when the cost changes.",
+      "see": "primitives-and-libraries.md",
+      "examples": {
+        "path": "src/auth/password.ts",
+        "bad": "const hash = await bcrypt.hash(password, 8);\n",
+        "good": "const hash = await bcrypt.hash(password, 12);\n"
+      }
+    },
+    {
+      "id": "rsa-key-too-small",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|cjs|py|go|java|kt|cs|rb|php|rs)$",
+      "match": "modulusLength\\s*:\\s*(512|768|1024|1536)\\b|key_size\\s*=\\s*(512|768|1024|1536)\\b|RSA\\.generate\\(\\s*(512|768|1024|1536)\\b|rsa\\.GenerateKey\\([^,]{1,60},\\s*(512|768|1024|1536)\\s*\\)|KeyPairGenerator\\.getInstance\\(\\s*\\\"RSA\\\"\\s*\\)\\s*;\\s*\\w+\\.initialize\\(\\s*(512|768|1024|1536)\\s*[,)]|new RSACryptoServiceProvider\\(\\s*(512|768|1024)\\s*\\)|RSA\\.Create\\(\\s*(512|768|1024)\\s*\\)",
+      "message": "RSA key under 2048 bits: 1024-bit RSA is within reach of well-funded attackers and rejected by current TLS, JWT and signing policies.",
+      "fix": "Use Ed25519 or ECDSA P-256 for new keys; if RSA is required, 3072 bits (2048 minimum) with PSS for signatures and OAEP for encryption.",
+      "see": "MODULE.md#defaults",
+      "examples": {
+        "path": "scripts/keys.py",
+        "bad": "key = rsa.generate_private_key(public_exponent=65537, key_size=1024)\n",
+        "good": "key = rsa.generate_private_key(public_exponent=65537, key_size=3072)\n"
+      }
+    },
+    {
+      "id": "rsa-pkcs1v15-encryption",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|cjs|py|go|java|kt|cs|rb|php|rs)$",
+      "match": "RSA_PKCS1_PADDING\\b|['\\\"]RSA/ECB/PKCS1Padding['\\\"]|\\.encrypt\\([^)]{0,200}padding\\.PKCS1v15\\(\\)|\\.decrypt\\([^)]{0,200}padding\\.PKCS1v15\\(\\)|PKCS1_v1_5\\.new\\(|RSAEncryptionPadding\\.Pkcs1\\b|\\brsa\\.(EncryptPKCS1v15|DecryptPKCS1v15)\\(|Cipher\\.getInstance\\(\\s*\"RSA\"\\s*\\)",
+      "message": "RSA encryption with PKCS#1 v1.5 padding: decryption errors form a padding oracle (Bleichenbacher) that recovers plaintext; Node blocks it by default.",
+      "fix": "Use RSA-OAEP with SHA-256 for legacy RSA encryption, or better a hybrid scheme (ECDH/X25519 + AEAD, age, libsodium crypto_box).",
+      "see": "primitives-and-libraries.md",
+      "examples": {
+        "path": "src/rsa.ts",
+        "bad": "const ct = publicEncrypt({ key: pub, padding: constants.RSA_PKCS1_PADDING }, data);\n",
+        "good": "const ct = publicEncrypt({ key: pub, padding: constants.RSA_PKCS1_OAEP_PADDING, oaepHash: 'sha256' }, data);\n"
+      }
+    },
+    {
+      "id": "hardcoded-encryption-key",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|cjs|py|go|java|kt|cs|rb|php|rs)$",
+      "match": "createCipheriv\\(\\s*[^,]{1,60},\\s*(['\\\"`][^'\\\"`]{8,}['\\\"`]|Buffer\\.from\\(\\s*['\\\"`][^'\\\"`]{8,}['\\\"`])|\\b(AESGCM|ChaCha20Poly1305|AESSIV|AESOCB3|Fernet|SecretBox)\\(\\s*b?['\\\"][^'\\\"]{8,}['\\\"]|new SecretKeySpec\\(\\s*\\\"[^\\\"]{8,}\\\"\\.getBytes|\\b(ENCRYPTION|AES|CIPHER|CRYPTO)_?KEY\\s*[:=]\\s*(b?['\\\"][A-Za-z0-9+/=_-]{16,}['\\\"])|aes\\.NewCipher\\(\\s*\\[\\]byte\\(\\s*\"[^\"]{8,}\"\\s*\\)",
+      "message": "Encryption key written in source: everyone with the repo, image or bundle can decrypt all data, and the key can never be rotated cleanly.",
+      "fix": "Load keys from KMS/secret store at runtime (envelope encryption: wrapped DEK + KEK in KMS); rotate this key now and re-encrypt data under a new one.",
+      "see": "keys-and-envelope.md",
+      "examples": {
+        "path": "app/crypto.py",
+        "bad": "box = AESGCM(b'0123456789abcdef0123456789abcdef')\n",
+        "good": "box = AESGCM(load_dek(kms, record.wrapped_dek))\n"
+      }
+    },
+    {
+      "id": "jwt-literal-weak-secret",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|cjs|py|rb|php|go)$",
+      "match": "\\bjwt\\.(sign|verify|encode|decode)\\(\\s*[^,\\n]{1,120},\\s*['\\\"`][^'\\\"`\\n]{1,31}['\\\"`]|\\bjwt\\.NewWithClaims\\([^\\n]{0,200}SignedString\\(\\s*\\[\\]byte\\(\\s*\\\"[^\\\"]{1,31}\\\"\\s*\\)",
+      "message": "JWT HMAC key is a short literal: anyone with one token can brute-force it offline and mint tokens for any user.",
+      "fix": "Load a 256-bit random secret from the secret store (or use EdDSA/ES256 keys) and pin algorithms on verify; rotate the leaked secret.",
+      "see": "tls-tokens-pqc.md",
+      "examples": {
+        "path": "src/auth/token.ts",
+        "bad": "const token = jwt.sign({ sub: user.id }, 'supersecret', { expiresIn: '15m' });\n",
+        "good": "const token = jwt.sign({ sub: user.id }, env.JWT_SECRET, { algorithm: 'HS256', expiresIn: '15m' });\n"
+      }
+    },
+    {
+      "id": "tls-legacy-min-version",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|cjs|py|go|java|kt|cs|rb|php|rs)$",
+      "match": "minVersion\\s*:\\s*['\\\"]TLSv1(\\.1)?['\\\"]|secureProtocol\\s*:\\s*['\\\"](TLSv1|TLSv1_1|SSLv3|SSLv23)_(method|client_method|server_method)['\\\"]|MinVersion\\s*:\\s*tls\\.VersionTLS1[01]\\b|ssl\\.PROTOCOL_TLSv1(_1)?\\b|minimum_version\\s*=\\s*ssl\\.TLSVersion\\.TLSv1(_1)?\\b|SslProtocols\\.(Tls|Tls11)\\b(?!\\d)|minimum_version\\s*=\\s*ssl\\.TLSVersion\\.(SSLv3|TLSv1|TLSv1_1)\\b",
+      "message": "TLS 1.0/1.1 allowed in code: deprecated (RFC 8996), weak ciphers stay negotiable, and compliance scans fail.",
+      "fix": "Set the minimum to TLS 1.2 (minVersion: 'TLSv1.2', tls.VersionTLS12, ssl.TLSVersion.TLSv1_2) and let TLS 1.3 negotiate.",
+      "see": "tls-tokens-pqc.md",
+      "examples": {
+        "path": "server/tls.go",
+        "bad": "cfg := &tls.Config{MinVersion: tls.VersionTLS10}\n",
+        "good": "cfg := &tls.Config{MinVersion: tls.VersionTLS12}\n"
+      }
+    },
+    {
+      "id": "cbc-without-mac",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|cjs|py|go|java|kt|cs|rb|php|rs)$",
+      "match": "createCipheriv\\(\\s*['\\\"`]aes-(128|192|256)-cbc['\\\"`]|name\\s*:\\s*['\\\"]AES-CBC['\\\"]|['\\\"]AES/CBC/PKCS5Padding['\\\"]|\\bMODE_CBC\\b|modes\\.CBC\\(|cipher\\.NewCBC(En|De)crypter\\(",
+      "unless": "createHmac|hmac\\.new|\\bHMAC\\(|Mac\\.getInstance|subtle\\.sign|hmac\\.compare_digest|timingSafeEqual|hmac\\.New\\(|hmac\\.Equal\\(",
+      "message": "AES-CBC with no MAC in the file: ciphertexts can be altered undetected and padding errors become an oracle that decrypts data.",
+      "fix": "Switch to an AEAD (AES-GCM, ChaCha20-Poly1305); if CBC must stay for compatibility, encrypt-then-MAC with HMAC-SHA256 and verify in constant time first.",
+      "see": "primitives-and-libraries.md",
+      "examples": {
+        "path": "lib/legacy.js",
+        "bad": "const c = crypto.createCipheriv('aes-256-cbc', key, iv);\n",
+        "good": "const c = crypto.createCipheriv('aes-256-gcm', key, iv);\n"
+      }
+    },
+    {
+      "id": "signing-secret-literal-fallback",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|cjs|py|rb|php|go)$",
+      "match": "\\b(?:\\w*(?:JWT|SESSION|COOKIE|SIGNING|ENCRYPTION|AUTH|HMAC|CSRF)\\w*_(?:SECRET|KEY)|SECRET_KEY|APP_SECRET)\\b['\"]?\\]?\\s*(?:\\|\\||\\?\\?)\\s*['\"\\x60][^'\"\\x60\\n]{1,64}['\"\\x60]|\\bos\\.(?:getenv|environ\\.get)\\(\\s*['\"]\\w*(?:SECRET|_KEY)\\w*['\"]\\s*,\\s*['\"][^'\"\\n]{1,64}['\"]\\s*\\)",
+      "unless": "if\\s*\\(\\s*!\\s*process\\.env\\.\\w*(?:SECRET|KEY)\\b[^\\n]{0,80}throw|raise\\s+\\w*(?:Error|Exception)\\([^)\\n]{0,120}(?:SECRET|KEY)",
+      "message": "Signing/encryption secret falls back to a literal when the env var is missing: production silently runs with a public key anyone can forge tokens with.",
+      "fix": "Fail at startup if the secret is unset (throw/raise in config validation); keep dev defaults in a .env file that never ships, not in code.",
+      "see": "keys-and-envelope.md",
+      "examples": {
+        "path": "src/config/auth.ts",
+        "bad": "export const JWT_SECRET = process.env.JWT_SECRET || 'dev-secret-change-me';",
+        "good": "const s = process.env.JWT_SECRET;\nif (!s || s.length < 32) throw new Error('JWT_SECRET missing or too short');\nexport const JWT_SECRET = s;"
+      }
+    }
+  ]
+}

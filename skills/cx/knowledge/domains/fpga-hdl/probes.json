@@ -1,0 +1,184 @@
+{
+  "domain": "fpga-hdl",
+  "probes": [
+    {
+      "id": "blocking-in-clocked-block",
+      "severity": "medium",
+      "files": "^(?!(?:.*/)?(?:dv|bench|benches|sim|tb|tests?|verif|formal)/)(?!(?:.*/)?(?:tb_[^/]*|[^/]*_tb|[^/]*testbench[^/]*|[^/]*_tracer[^/]*)\\.s?vh?$).*\\.(v|sv|svh)$",
+      "match": "\\b(always_ff\\b|always\\s*@\\s*\\(\\s*(posedge|negedge))(?:(?!\\balways|\\bfunction\\b|\\btask\\b|\\binitial\\b|\\bendmodule\\b)[\\s\\S]){0,400}?^\\s*(else\\s+)?(?!(?:[ijkn]|idx|i[A-Z]\\w*|f_\\w+|cvr_\\w+)\\b)[A-Za-z_]\\w*(\\[[^\\]\\n]{0,40}\\])?\\s*=[^=]",
+      "message": "Blocking '=' assignment inside a clocked block: other blocks read old or new values depending on order, so simulation and hardware disagree.",
+      "fix": "Use nonblocking '<=' for every register in always_ff / always @(posedge clk); keep '=' for combinational always_comb logic and loop variables.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "rtl/counter.v",
+        "bad": "always @(posedge clk) begin\n  if (rst) count = 0;\n  else count = count + 1;\nend",
+        "good": "always @(posedge clk) begin\n  if (rst) count <= 0;\n  else count <= count + 1;\nend"
+      }
+    },
+    {
+      "id": "nonblocking-in-comb-block",
+      "severity": "medium",
+      "files": "^(?!(?:.*/)?(?:dv|bench|benches|sim|tb|tests?|verif|formal)/)(?!(?:.*/)?(?:tb_[^/]*|[^/]*_tb|[^/]*testbench[^/]*|[^/]*_tracer[^/]*)\\.s?vh?$).*\\.(v|sv|svh)$",
+      "match": "\\b(always_comb\\b|always\\s*@\\s*\\(?\\s*\\*\\s*\\)?)(?:(?!\\balways|\\bfunction\\b|\\btask\\b|\\binitial\\b|\\bendmodule\\b)[\\s\\S]){0,400}?^\\s*(else\\s+)?[A-Za-z_]\\w*(\\[[^\\]\\n]{0,40}\\])?\\s*<=",
+      "message": "Nonblocking '<=' in combinational logic: values settle a delta late, so simulation shows glitches or stale outputs that hardware never has (Verilator COMBDLY).",
+      "fix": "Use blocking '=' in always_comb / always @*, with a default assignment for every output at the top of the block.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "rtl/decoder.sv",
+        "bad": "always_comb begin\n  sel <= 2'b00;\n  if (addr[7]) sel <= 2'b01;\nend",
+        "good": "always_comb begin\n  sel = 2'b00;\n  if (addr[7]) sel = 2'b01;\nend"
+      }
+    },
+    {
+      "id": "manual-sensitivity-list",
+      "severity": "medium",
+      "files": "^(?!(?:.*/)?(?:dv|bench|benches|sim|tb|tests?|verif|formal)/)(?!(?:.*/)?(?:tb_[^/]*|[^/]*_tb|[^/]*testbench[^/]*|[^/]*_tracer[^/]*)\\.s?vh?$).*\\.(v|sv|svh)$",
+      "match": "\\balways\\s*@\\s*\\(\\s*[A-Za-z_]\\w*(\\[[^\\]\\n]{0,20}\\])?\\s*(\\bor\\b|,)\\s*[A-Za-z_]",
+      "message": "Combinational block with a hand-written sensitivity list: a missing signal makes simulation hold stale values while synthesis ignores the list.",
+      "fix": "Use always_comb (SystemVerilog) or always @* (Verilog-2001); VHDL-2008: process(all).",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "rtl/mux.v",
+        "bad": "always @(a or b)\n  y = sel ? a : b;",
+        "good": "always @*\n  y = sel ? a : b;"
+      }
+    },
+    {
+      "id": "fabric-gated-clock",
+      "severity": "medium",
+      "files": "\\.(v|sv|svh)$",
+      "match": "\\b(?:assign|wire|logic)\\s+\\w*clk\\w*\\s*=\\s*~?\\s*\\w*clk\\w*\\s*(&|&&|\\|)|\\b(posedge|negedge)\\s*\\(\\s*\\w+\\s*(&|\\|)",
+      "flags": "i",
+      "unless": "BUFGCE|BUFHCE|BUFGCTRL|SB_GB|DCC|clkbuf|ICG|clock_gate_cell",
+      "message": "Clock gated with fabric logic: the AND/OR output glitches and adds skew that timing analysis cannot fix; registers clock twice or miss edges.",
+      "fix": "Keep the clock ungated and use a clock enable (if (en) q <= d;), or a vendor clock-buffer with enable (BUFGCE) when power demands gating.",
+      "see": "cdc-resets-timing.md",
+      "examples": {
+        "path": "rtl/core.v",
+        "bad": "assign gclk = clk & run;\nalways @(posedge gclk) q <= d;",
+        "good": "always @(posedge clk) if (run) q <= d;"
+      }
+    },
+    {
+      "id": "logic-divided-clock",
+      "severity": "medium",
+      "files": "\\.(v|sv|svh)$",
+      "match": "\\b(\\w+)\\s*<=\\s*~\\s*\\1\\b[\\s\\S]{0,600}?\\b(?:posedge|negedge)\\s+\\1\\b|\\b(?:posedge|negedge)\\s+(\\w+)\\b[\\s\\S]{0,600}?\\b\\2\\s*<=\\s*~\\s*\\2\\b",
+      "unless": "\\$finish|\\$stop|\\$dumpfile|\\$dumpvars",
+      "message": "A register toggled by logic (x <= ~x) is used as a clock edge: fabric-routed, skewed and usually unconstrained, so timing fails silently.",
+      "fix": "Clock everything from the real clock and use the divided signal as a one-cycle enable; if a new frequency is needed, use a PLL/MMCM output.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "rtl/blink.v",
+        "bad": "always @(posedge clk) begin cnt <= cnt + 1; if (cnt == 0) slow_clk <= ~slow_clk; end\nalways @(posedge slow_clk) led <= ~led;",
+        "good": "always @(posedge clk) begin cnt <= cnt + 1; tick_en <= (cnt == 0); end\nalways @(posedge clk) if (tick_en) led <= ~led;"
+      }
+    },
+    {
+      "id": "xilinx-sync-without-async-reg",
+      "severity": "medium",
+      "files": "\\.(v|sv|svh)$",
+      "when": "xpm_|BUFG|MMCME|PLLE|IBUFDS|FDRE|OBUFDS|clk_wiz",
+      "match": "^\\s*(reg|logic)\\s*\\[\\s*[1-4]\\s*:\\s*0\\s*\\]\\s*\\w*(_sync|_meta|_cdc|sync_ff|meta_ff)\\w*|^\\s*(reg|logic)\\b[^;\\n]{0,30}\\b\\w*(_meta|meta_ff)\\w*",
+      "unless": "ASYNC_REG",
+      "message": "Synchroniser flops in a Xilinx design without ASYNC_REG: they may be placed apart or optimised together, cutting MTBF, and report_cdc flags them.",
+      "fix": "Mark every flop of the chain: (* ASYNC_REG = \"TRUE\" *) reg [1:0] x_meta; or use xpm_cdc_single / xpm_cdc_gray.",
+      "see": "cdc-resets-timing.md",
+      "examples": {
+        "path": "rtl/top.v",
+        "bad": "BUFG u_bufg (.I(clk_in), .O(clk));\nreg [1:0] btn_sync;\nalways @(posedge clk) btn_sync <= {btn_sync[0], btn};",
+        "good": "BUFG u_bufg (.I(clk_in), .O(clk));\n(* ASYNC_REG = \"TRUE\" *) reg [1:0] btn_sync;\nalways @(posedge clk) btn_sync <= {btn_sync[0], btn};"
+      }
+    },
+    {
+      "id": "blanket-clock-false-path",
+      "severity": "medium",
+      "files": "\\.(xdc|sdc)$",
+      "match": "^\\s*set_false_path\\s+-from\\s+\\[get_clocks\\b[^\\n]{0,120}-to\\s+\\[get_clocks\\b|^\\s*set_clock_groups\\b[^\\n]{0,80}-async(?:hronous)?\\b",
+      "unless": "-datapath_only|set_bus_skew",
+      "message": "Clock-to-clock false path or async clock group: it overrides every set_max_delay between the clocks, so gray-coded FIFO pointers lose their skew bound.",
+      "fix": "Constrain per path: set_false_path on single-bit sync inputs, set_max_delay -datapath_only <src period> or set_bus_skew on gray/multi-bit buses (AMD UG949).",
+      "see": "cdc-resets-timing.md",
+      "examples": {
+        "path": "constr/timing.xdc",
+        "bad": "create_clock -period 10 [get_ports clk_a]\nset_false_path -from [get_clocks clk_a] -to [get_clocks clk_b]",
+        "good": "create_clock -period 10 [get_ports clk_a]\nset_false_path -to [get_cells -hier *flag_meta_reg[0]]\nset_max_delay -datapath_only -from [get_cells -hier *wptr_gray_reg*] -to [get_cells -hier *wptr_sync0_reg*] 10"
+      }
+    },
+    {
+      "id": "vhdl-nonstandard-arith",
+      "severity": "low",
+      "files": "\\.vhdl?$",
+      "match": "^\\s*use\\s+ieee\\.std_logic_(arith|unsigned|signed)\\.all\\s*;",
+      "flags": "i",
+      "message": "Non-standard Synopsys arithmetic packages: they clash with numeric_std (ambiguous operators) and behave differently across tools.",
+      "fix": "Use ieee.numeric_std with explicit unsigned/signed types, resize() and to_unsigned()/to_integer().",
+      "see": "synthesis-idioms.md",
+      "examples": {
+        "path": "rtl/uart_tx.vhd",
+        "bad": "library ieee;\nuse ieee.std_logic_1164.all;\nuse ieee.std_logic_arith.all;\nuse ieee.std_logic_unsigned.all;",
+        "good": "library ieee;\nuse ieee.std_logic_1164.all;\nuse ieee.numeric_std.all;"
+      }
+    },
+    {
+      "id": "cocotb-1x-removed-api",
+      "severity": "medium",
+      "files": "\\.py$",
+      "tests": true,
+      "when": "import cocotb|from cocotb",
+      "match": "cocotb\\.fork\\(|\\bBinaryValue\\b|@cocotb\\.coroutine|\\bTestFailure\\b|\\.value\\.(integer|signed_integer|binstr)\\b",
+      "message": "cocotb 1.x API that cocotb 2.0 removed: the testbench fails to import or run on current cocotb.",
+      "fix": "cocotb.fork -> cocotb.start_soon, BinaryValue -> LogicArray, .integer -> .to_unsigned(), TestFailure -> assert, @cocotb.coroutine -> async def.",
+      "see": "verification-flows.md",
+      "examples": {
+        "path": "tests/test_counter.py",
+        "bad": "import cocotb\nasync def run(dut):\n    cocotb.fork(Clock(dut.clk, 10, unit='ns').start())\n    assert dut.count.value.integer == 0",
+        "good": "import cocotb\nasync def run(dut):\n    Clock(dut.clk, 10, unit='ns').start()\n    assert dut.count.value.to_unsigned() == 0"
+      }
+    },
+    {
+      "id": "cocotb-units-argument",
+      "severity": "low",
+      "files": "\\.py$",
+      "tests": true,
+      "when": "import cocotb|from cocotb",
+      "match": "\\b(Timer|Clock|get_sim_time)\\([^)\\n]{0,80}\\bunits\\s*=",
+      "message": "cocotb 2.0 renamed the units= argument to unit= (Timer, Clock, get_sim_time): old calls warn now and break when the alias goes.",
+      "fix": "Rename to unit=\"ns\" (and remember Clock period is now in that unit, Timer(0) is no longer allowed).",
+      "see": "verification-flows.md",
+      "examples": {
+        "path": "tests/test_fifo.py",
+        "bad": "from cocotb.triggers import Timer\nawait Timer(10, units=\"ns\")",
+        "good": "from cocotb.triggers import Timer\nawait Timer(10, unit=\"ns\")"
+      }
+    },
+    {
+      "id": "axi-valid-depends-on-ready",
+      "severity": "medium",
+      "files": "\\.(sv|v|svh)$",
+      "match": "^\\s*assign\\s+(\\w*)valid\\s*=[^;]{0,160}\\b\\1ready\\b",
+      "message": "VALID is computed from the same interface's READY: AXI/AXI-Stream forbid it and two such blocks deadlock or form a combinational loop.",
+      "fix": "Drive VALID from your own state (data available) only; let READY depend on VALID if needed, or insert a skid buffer.",
+      "see": "axi-streaming-soc.md",
+      "examples": {
+        "path": "rtl/packer.sv",
+        "bad": "assign m_axis_tvalid = have_word && m_axis_tready;",
+        "good": "assign m_axis_tvalid = have_word;\nassign s_axis_tready = !have_word || m_axis_tready;"
+      }
+    },
+    {
+      "id": "async-reset-polarity-mismatch",
+      "severity": "medium",
+      "files": "\\.(sv|v)$",
+      "match": "@\\(\\s*posedge\\s+\\w+\\s+or\\s+negedge\\s+(\\w+)\\s*\\)\\s*(begin\\s*)?if\\s*\\(\\s*\\1\\s*\\)|@\\(\\s*posedge\\s+\\w+\\s+or\\s+posedge\\s+(\\w+)\\s*\\)\\s*(begin\\s*)?if\\s*\\(\\s*(!|~)\\s*\\3\\s*\\)",
+      "message": "Async reset edge and the if-condition disagree (negedge rst_n with if (rst_n)): synthesis errors out or builds logic that resets on the wrong level.",
+      "fix": "Match them: @(posedge clk or negedge rst_n) if (!rst_n) ...; or @(posedge clk or posedge rst) if (rst) ...",
+      "see": "cdc-resets-timing.md",
+      "examples": {
+        "path": "rtl/counter.v",
+        "bad": "always @(posedge clk or negedge rst_n)\n  if (rst_n) cnt <= 0;\n  else cnt <= cnt + 1;",
+        "good": "always @(posedge clk or negedge rst_n)\n  if (!rst_n) cnt <= 0;\n  else cnt <= cnt + 1;"
+      }
+    }
+  ]
+}

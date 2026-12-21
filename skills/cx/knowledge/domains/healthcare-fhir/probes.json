@@ -1,0 +1,189 @@
+{
+  "domain": "healthcare-fhir",
+  "probes": [
+    {
+      "id": "fhir-r5-models-for-r4-server",
+      "severity": "medium",
+      "files": "\\.py$",
+      "when": "4\\.0\\.1|\\bR4\\b|us-core|uscore|hl7\\.fhir\\.us\\.core",
+      "match": "^\\s*from\\s+fhir\\.resources\\.(?!R4B\\b|STU3\\b)[a-z]\\w*\\s+import\\b",
+      "message": "fhir.resources default modules are R5, but this code talks to an R4 server: fields that changed shape (Encounter.class, medication) fail or parse wrong.",
+      "fix": "Import the version that matches the server: fhir.resources.R4B.<module> for R4/R4B servers (no separate R4 package), and pin the FHIR version in config.",
+      "see": "fhir-rest-and-resources.md",
+      "examples": {
+        "path": "app/ehr/client.py",
+        "bad": "FHIR_VERSION = '4.0.1'\nfrom fhir.resources.encounter import Encounter",
+        "good": "FHIR_VERSION = '4.0.1'\nfrom fhir.resources.R4B.encounter import Encounter"
+      }
+    },
+    {
+      "id": "fhir-coding-without-system",
+      "severity": "medium",
+      "files": "^(?!.*(?:__mocks__|mock|stories|fixture|/example|sample|test-utils|seed)).*\\.(m?[jt]sx?|py|json)$",
+      "when": "resourceType|CodeableConcept|Coding|fhir",
+      "match": "[\"']?coding[\"']?\\s*:\\s*\\[\\s*\\{\\s*[\"']?code[\"']?\\s*:\\s*[\"'][^\"'\\n]{1,40}[\"']\\s*(,\\s*[\"']?display[\"']?\\s*:\\s*[\"'][^\"'\\n]{0,80}[\"']\\s*)?,?\\s*\\}",
+      "message": "Coding has a code but no system: '8867-4' means nothing without its code system, receivers reject it or match it to the wrong concept.",
+      "fix": "Always send system + code (e.g. system 'http://loinc.org', code '8867-4'), plus version when meaning depends on it; display is optional and informational.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/fhir/vitals.ts",
+        "bad": "const obs = { resourceType: 'Observation', code: { coding: [{ code: '8867-4', display: 'Heart rate' }] } };",
+        "good": "const obs = { resourceType: 'Observation', code: { coding: [{ system: 'http://loinc.org', code: '8867-4', display: 'Heart rate' }] } };"
+      }
+    },
+    {
+      "id": "fhir-logic-on-display",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|py)$",
+      "when": "coding|Coding|CodeableConcept|resourceType",
+      "match": "\\.display\\s*(?:===?|!==?)\\s*['\"](?!string['\"]|undefined['\"]|object['\"])|['\"]\\s*(?:===?|!==?)\\s*[\\w.?\\[\\]]{1,60}\\.display\\b|\\.display\\??\\.(?:toLowerCase|toUpperCase|lower|upper)\\(\\)\\s*(?:===?|!==?|==)\\s*['\"]|\\.display\\??\\.(?:includes|startsWith|endswith|startswith)\\(\\s*['\"]",
+      "message": "Clinical logic compares coding display text: displays vary by server, language and version, so matches silently fail or mix different tests.",
+      "fix": "Compare system + code (or check ValueSet membership via $validate-code); keep display for humans only.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/fhir/labs.ts",
+        "bad": "const hba1c = obs.filter(o => o.code.coding[0].display === 'Hemoglobin A1c');",
+        "good": "const hba1c = obs.filter(o => o.code.coding?.some(c => c.system === 'http://loinc.org' && c.code === '4548-4'));"
+      }
+    },
+    {
+      "id": "fhir-put-without-if-match",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|py)$",
+      "when": "application/fhir\\+json|resourceType",
+      "match": "(?<!request\\s*:\\s*\\{\\s*)method\\s*:\\s*['\"]PUT['\"](?!\\s*,\\s*url\\s*:\\s*[`'\"][A-Z]\\w+\\?)|\\b(?:requests|httpx|session|client|axios|http)\\.put\\(",
+      "unless": "If-Match|if-match|ifMatch|if_match",
+      "message": "FHIR resource updated with PUT and no If-Match: concurrent edits by clinicians or other integrations are silently overwritten.",
+      "fix": "Send If-Match: W/\"<meta.versionId>\" from the version you read and handle 412 by reloading and merging.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "src/fhir/update.ts",
+        "bad": "await fetch(`${base}/Condition/${c.id}`, { method: 'PUT', body: JSON.stringify(c), headers: { 'Content-Type': 'application/fhir+json' } });",
+        "good": "await fetch(`${base}/Condition/${c.id}`, { method: 'PUT', body: JSON.stringify(c), headers: { 'Content-Type': 'application/fhir+json', 'If-Match': `W/\"${c.meta.versionId}\"` } });"
+      }
+    },
+    {
+      "id": "fhir-search-first-page-only",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|py)$",
+      "flags": "i",
+      "when": "searchset|_search|\\?(patient|subject|code|_count|identifier|category|date|_lastUpdated)=",
+      "match": "\\b(bundle|searchset|result|results|res|response|resp|data|body|json)\\w*\\??\\.entry\\??\\.(map|forEach|filter|reduce|length|slice)\\b|\\b(bundle|result|res|response|resp|data|body)\\w*\\[\\s*['\"]entry['\"]\\s*\\]",
+      "unless": "link|next|pageLimit|fetchAll|readAll|paginat|iterat|searchResourcePages|_getpages",
+      "message": "Search results read from the first Bundle page only: servers cap _count, so patients with long histories silently lose results.",
+      "fix": "Follow Bundle.link[relation=next] URLs as opaque strings until absent (fhirclient: pageLimit: 0), or use the SDK's paging iterator.",
+      "see": "fhir-rest-and-resources.md",
+      "examples": {
+        "path": "src/fhir/labs.ts",
+        "bad": "const bundle = await get(`Observation?patient=${id}&category=laboratory`);\nreturn bundle.entry.map((e) => e.resource);",
+        "good": "const out = [];\nfor (let url = `Observation?patient=${id}&category=laboratory`; url; ) {\n  const page = await get(url);\n  out.push(...(page.entry ?? []).map((e) => e.resource));\n  url = page.link?.find((l) => l.relation === 'next')?.url;\n}\nreturn out;"
+      }
+    },
+    {
+      "id": "fhir-phi-in-search-url",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|py|rb|php|go|kt|java|cs|dart|swift)$",
+      "match": "(?<!^[ \\t]*(?:\\*|//|#|>>>)[^\\n]{0,200})(?<!(?:url|reference|ifNoneExist|ifNoneMatch)\\s*:\\s*)['\"`/]Patient\\?[^'\"`\\n]{0,80}\\b(family|given|name|identifier|birthdate|address|telecom)(:exact|:contains)?=",
+      "unless": "_search",
+      "message": "Patient search sends names, identifiers or birth dates in the URL: they land in proxy, gateway and server access logs.",
+      "fix": "Use POST [base]/Patient/_search with a form-encoded body for identifying parameters; log resource type and ids only.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/fhir/patients.ts",
+        "bad": "const res = await fetch(`${base}/Patient?family=${family}&birthdate=${dob}`, { headers });",
+        "good": "const res = await fetch(`${base}/Patient/_search`, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ family, birthdate: dob }) });"
+      }
+    },
+    {
+      "id": "smart-pkce-plain",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|py|rb|php|go|kt|java|cs|dart|swift)$",
+      "match": "code_challenge_method[\"']?\\s*[:=,]\\s*[\"']plain[\"']|code_challenge_method=plain\\b",
+      "message": "PKCE with method 'plain' sends the verifier itself: an intercepted authorization code can be redeemed; SMART servers SHALL NOT support plain.",
+      "fix": "Use S256: code_challenge = BASE64URL(SHA256(code_verifier)) with code_challenge_method=S256 and a high-entropy verifier per authorization.",
+      "see": "smart-auth-bulk.md",
+      "examples": {
+        "path": "src/smart/authorize.ts",
+        "bad": "const params = { response_type: 'code', code_challenge: verifier, code_challenge_method: 'plain' };",
+        "good": "const params = { response_type: 'code', code_challenge: await s256(verifier), code_challenge_method: 'S256' };"
+      }
+    },
+    {
+      "id": "fhir-narrative-unsanitized",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|vue|svelte|html?)$",
+      "match": "dangerouslySetInnerHTML\\s*=\\s*\\{\\{\\s*__html\\s*:\\s*[\\w.?\\[\\]]{0,60}\\.text\\??\\.div|\\.innerHTML\\s*=\\s*[\\w.?\\[\\]]{0,60}\\.text\\??\\.div|v-html\\s*=\\s*[\"'][\\w.?\\[\\]]{0,60}\\.text\\??\\.div|\\{@html\\s+[\\w.?\\[\\]]{0,60}\\.text\\??\\.div",
+      "unless": "DOMPurify|sanitize|purify|xss\\(",
+      "message": "FHIR narrative (text.div) from another system is injected as HTML: a crafted resource runs script in your clinicians' sessions (stored XSS).",
+      "fix": "Sanitize text.div with an allowlist sanitizer (DOMPurify) before rendering, or render your own view from structured fields.",
+      "see": "fhir-rest-and-resources.md",
+      "examples": {
+        "path": "src/components/Narrative.tsx",
+        "bad": "export const Narrative = ({ r }) => <div dangerouslySetInnerHTML={{ __html: r.text?.div }} />;",
+        "good": "import DOMPurify from 'dompurify';\nexport const Narrative = ({ r }) => <div dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(r.text?.div ?? '') }} />;"
+      }
+    },
+    {
+      "id": "fhir-instant-without-offset",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|py)$",
+      "when": "resourceType|fhir",
+      "match": "[\"']?(issued|recorded|effectiveDateTime|effectiveInstant|authoredOn|occurrenceDateTime|onsetDateTime|recordedDate|lastUpdated)[\"']?\\s*[:=]\\s*[^\\n]{0,60}(toISOString\\(\\)\\.(slice|substring|substr)\\(\\s*0\\s*,\\s*19\\s*\\)|strftime\\(\\s*[\"']%Y-%m-%dT%H:%M:%S[\"']\\s*\\)|datetime\\.utcnow\\(\\)\\.isoformat\\(\\)|datetime\\.now\\(\\)\\.isoformat\\(\\))",
+      "message": "FHIR timestamp built without a time-zone offset: invalid as instant, and receivers guess the zone, shifting clinical times by hours.",
+      "fix": "Emit full ISO 8601 with offset (datetime.now(timezone.utc).isoformat(), or toISOString() whole); keep partial dates as partial strings.",
+      "see": "fhir-rest-and-resources.md",
+      "examples": {
+        "path": "app/fhir/observations.py",
+        "bad": "obs = {\"resourceType\": \"Observation\", \"issued\": datetime.utcnow().isoformat()}",
+        "good": "obs = {\"resourceType\": \"Observation\", \"issued\": datetime.now(timezone.utc).isoformat()}"
+      }
+    },
+    {
+      "id": "smart-iss-not-allowlisted",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|py|rb|php|go)$",
+      "when": "launch|smart-configuration|smart",
+      "match": "(searchParams|query|params|args|request\\.args|req\\.query)\\.get\\(\\s*['\"]iss['\"]\\s*\\)|\\b(req\\.query|request\\.GET|query|params)\\.iss\\b|\\)\\.get\\(\\s*['\"]iss['\"]\\s*\\)",
+      "unless": "allow|trusted|whitelist|ALLOWED|KNOWN_ISS|issMatch|registered",
+      "message": "SMART launch trusts the iss parameter from the URL: anyone can point your app at a server they control and capture the authorization flow.",
+      "fix": "Accept iss only from an allowlist of FHIR bases you registered with (fhirclient: issMatch); reject unknown iss before discovery or redirect.",
+      "see": "smart-auth-bulk.md",
+      "examples": {
+        "path": "src/smart/launch.ts",
+        "bad": "const iss = new URL(location.href).searchParams.get('iss');\nconst conf = await fetch(`${iss}/.well-known/smart-configuration`).then((r) => r.json());",
+        "good": "const iss = new URL(location.href).searchParams.get('iss');\nif (!ALLOWED_ISS.includes(iss)) throw new Error('unknown FHIR server');\nconst conf = await fetch(`${iss}/.well-known/smart-configuration`).then((r) => r.json());"
+      }
+    },
+    {
+      "id": "fhir-clinical-hard-delete",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|py)$",
+      "match": "\\b(delete|del|remove)\\w*\\(\\s*[`'\"][^`'\"\\n]{0,60}\\b(Observation|Condition|AllergyIntolerance|MedicationRequest|MedicationStatement|Procedure|DiagnosticReport|Immunization)/|[`'\"][^`'\"\\n]{0,60}\\b(?:Observation|Condition|AllergyIntolerance|MedicationRequest|MedicationStatement|Procedure|DiagnosticReport|Immunization)/[^\\n]{0,80}method\\s*:\\s*['\"]DELETE['\"]",
+      "unless": "entered-in-error|enteredInError",
+      "message": "Clinical resources are hard-deleted: systems that already copied them keep stale facts, and the record loses its correction history.",
+      "fix": "Mark mistakes with status 'entered-in-error' (or the resource's equivalent) via update, and filter that status out of displays and calculations.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/fhir/allergies.ts",
+        "bad": "await client.delete(`AllergyIntolerance/${id}`);",
+        "good": "await client.update({ ...allergy, verificationStatus: { coding: [{ system: VS, code: 'entered-in-error' }] } });"
+      }
+    },
+    {
+      "id": "bulk-export-poll-ignores-retry-after",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|py|rb|go|kt|java|cs)$",
+      "when": "\\$export",
+      "match": "['\"]content-location['\"]|['\"]Content-Location['\"]|\\.headers\\.content_location\\b|\\bcontentLocation\\b",
+      "unless": "[Rr]etry-[Aa]fter|retry_after|retryAfter|RETRY_AFTER",
+      "message": "Bulk $export status is polled without honouring Retry-After: servers answer 429 or throttle the client, and big exports never finish.",
+      "fix": "Poll the Content-Location URL only after the Retry-After delay (or exponential backoff when absent), stop on 200 (manifest) or 4xx/5xx with OperationOutcome, resume files by URL.",
+      "see": "smart-auth-bulk.md",
+      "examples": {
+        "path": "src/bulk/export.ts",
+        "bad": "const kick = await fetch(`${base}/Patient/$export`, { headers: { Prefer: 'respond-async' } });\nconst status = kick.headers.get('Content-Location')!;\nwhile ((await fetch(status)).status === 202) await sleep(1000);",
+        "good": "const kick = await fetch(`${base}/Patient/$export`, { headers: { Prefer: 'respond-async' } });\nconst status = kick.headers.get('Content-Location')!;\nfor (;;) { const r = await fetch(status); if (r.status !== 202) break; await sleep(1000 * Number(r.headers.get('Retry-After') ?? 10)); }"
+      }
+    }
+  ]
+}

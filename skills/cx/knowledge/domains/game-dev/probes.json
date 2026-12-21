@@ -1,0 +1,184 @@
+{
+  "domain": "game-dev",
+  "probes": [
+    {
+      "id": "godot-process-move-without-delta",
+      "severity": "medium",
+      "files": "\\.gd$",
+      "match": "^func _process\\(\\s*_?delta[^)]{0,40}\\)[^\\n]{0,40}:[ \\t]*\\n(?:[ \\t][^\\n]{0,210}\\n){0,25}?[ \\t]{1,12}(?:(?:position|global_position|rotation|rotation_degrees)(?:\\.[xyz])?\\s*[-+]=(?![^\\n]{0,200}delta)[^\\n]{1,200}|(?:[\\w.]{1,60}\\.)?move_and_slide\\(\\))",
+      "message": "Movement in _process tied to frame rate: unscaled position changes or move_and_slide() (which uses the physics delta) run faster on 144 Hz screens.",
+      "fix": "Move bodies in _physics_process (move_and_slide belongs there), or multiply every rate by delta in _process.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "scripts/player.gd",
+        "bad": "func _process(delta):\n\tif Input.is_action_pressed(\"right\"):\n\t\tposition.x += 5",
+        "good": "func _process(delta):\n\tif Input.is_action_pressed(\"right\"):\n\t\tposition.x += SPEED * delta"
+      }
+    },
+    {
+      "id": "unity-update-move-without-deltatime",
+      "severity": "medium",
+      "files": "\\.cs$",
+      "when": "UnityEngine",
+      "match": "\\bvoid\\s+Update\\s*\\(\\s*\\)\\s*\\{?[^\\n]{0,80}\\n(?:(?![^\\n]{0,200}\\bvoid\\s)[^\\n]{0,200}\\n){0,12}?(?![^\\n]{0,200}\\bvoid\\s)[^\\n]{0,200}\\btransform\\.(?:(?:Translate|Rotate)\\(|(?:local)?[Pp]osition\\s*[-+]=)(?![^\\n]{0,200}(?:deltaTime|[Dd]elta\\b|\\bdt\\b))[^\\n]{0,200}",
+      "message": "transform.Translate/Rotate or position += in Update without Time.deltaTime: movement speed scales with frame rate.",
+      "fix": "Scale by Time.deltaTime (speed * Time.deltaTime), or move physics bodies in FixedUpdate via Rigidbody APIs.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "Assets/Scripts/Mover.cs",
+        "bad": "using UnityEngine;\npublic class Mover : MonoBehaviour {\n  void Update()\n  {\n    transform.Translate(Vector3.forward * speed);\n  }\n}",
+        "good": "using UnityEngine;\npublic class Mover : MonoBehaviour {\n  void Update()\n  {\n    transform.Translate(Vector3.forward * speed * Time.deltaTime);\n  }\n}"
+      }
+    },
+    {
+      "id": "unity-find-in-update",
+      "severity": "medium",
+      "files": "\\.cs$",
+      "when": "UnityEngine",
+      "match": "\\bvoid\\s+(?:Fixed|Late)?Update\\s*\\(\\s*\\)\\s*\\{?[^\\n]{0,80}\\n(?:(?![^\\n]{0,200}\\bvoid\\s)[^\\n]{0,200}\\n){0,10}?(?![^\\n]{0,200}\\bvoid\\s)[^\\n]{0,200}(?:GameObject\\.Find\\w*\\(|FindObjectsOfType|FindObjectOfType|FindFirstObjectByType|FindObjectsByType|\\bGetComponent(?:InChildren|InParent)?<)",
+      "message": "Find/GetComponent called every frame: scene searches cost milliseconds and allocate, showing up as frame spikes on mobile.",
+      "fix": "Look the reference up once in Awake/Start (or wire it in the inspector) and cache it in a field.",
+      "see": "MODULE.md#performance",
+      "examples": {
+        "path": "Assets/Scripts/Hud.cs",
+        "bad": "using UnityEngine;\npublic class Hud : MonoBehaviour {\n  void Update()\n  {\n    var p = GameObject.Find(\"Player\");\n    label.text = p.name;\n  }\n}",
+        "good": "using UnityEngine;\npublic class Hud : MonoBehaviour {\n  Player player;\n  void Awake() { player = FindFirstObjectByType<Player>(); }\n  void Update()\n  {\n    label.text = player.name;\n  }\n}"
+      }
+    },
+    {
+      "id": "godot-untrusted-resource-load",
+      "severity": "high",
+      "files": "\\.(gd|cs)$",
+      "match": "\\bload\\(\\s*[\"']user://[^\"'\\n]{0,200}\\.(?:tres|res|scn|tscn)[\"']|ResourceLoader\\.[Ll]oad\\([^\\n]{0,200}user://|bytes_to_var_with_objects\\(|str_to_var\\(|allow_objects\\s*=\\s*true|AllowObjects\\s*=\\s*true",
+      "message": "Saves, mods or network data decoded as Godot resources/objects: a crafted .tres/.res or Variant can embed a script that runs on load.",
+      "fix": "Store saves as JSON or ConfigFile with plain values, decode with bytes_to_var (no objects), validate fields before applying.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "scripts/save_system.gd",
+        "bad": "var data = load(\"user://save_1.tres\")",
+        "good": "var data = JSON.parse_string(FileAccess.get_file_as_string(\"user://save_1.json\"))"
+      }
+    },
+    {
+      "id": "nonatomic-save-write",
+      "severity": "medium",
+      "files": "\\.(gd|cs)$",
+      "match": "FileAccess\\.[Oo]pen\\(\\s*[\"']user://[^\"'\\n]{0,120}save[^\"'\\n]{0,60}[\"']\\s*,\\s*FileAccess\\.(?:ModeFlags\\.)?WRITE\\b|File\\.WriteAll(?:Text|Bytes)\\([^\\n]{0,200}[Ss]ave",
+      "unless": "\\.tmp|rename|File\\.Replace|File\\.Move",
+      "message": "Save file overwritten in place: a crash or power loss mid-write leaves a truncated save and the player loses all progress.",
+      "fix": "Write to save.tmp, flush/close, then rename over the real file (DirAccess.rename / File.Replace) and keep one .bak.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "scripts/save_system.gd",
+        "bad": "var f = FileAccess.open(\"user://save.json\", FileAccess.WRITE)\nf.store_string(JSON.stringify(state))",
+        "good": "var f = FileAccess.open(\"user://save.json.tmp\", FileAccess.WRITE)\nf.store_string(JSON.stringify(state))\nf.close()\nDirAccess.rename_absolute(\"user://save.json.tmp\", \"user://save.json\")"
+      }
+    },
+    {
+      "id": "audiocontext-without-gesture",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?)$",
+      "match": "\\bnew\\s+(?:window\\.)?(?:webkit)?AudioContext\\s*\\(",
+      "unless": "\\.resume\\(\\)|addEventListener\\(\\s*['\"](?:pointerdown|pointerup|click|touchstart|touchend|keydown)['\"]|on(?:Click|PointerDown)\\b",
+      "message": "AudioContext created with no user-gesture resume: browsers start it suspended, so the web build is silent until reload.",
+      "fix": "Create or resume() the AudioContext inside the first pointerdown/keydown handler (Phaser/Howler unlock this for you).",
+      "see": "web-games.md",
+      "examples": {
+        "path": "src/audio.ts",
+        "bad": "export const ctx = new AudioContext();\nexport function play(buf) { const s = ctx.createBufferSource(); s.buffer = buf; s.connect(ctx.destination); s.start(); }",
+        "good": "export const ctx = new AudioContext();\nwindow.addEventListener('pointerdown', () => ctx.resume(), { once: true });"
+      }
+    },
+    {
+      "id": "three-remove-without-dispose",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?)$",
+      "when": "from ['\"]three(?:/webgpu)?['\"]",
+      "match": "\\b(?:scene|group|parent|root|world)\\.remove\\(\\s*[\\w.]+\\s*\\)",
+      "unless": "\\.dispose\\(\\)",
+      "message": "three.js objects removed from the scene but never disposed: geometries, materials and textures stay on the GPU and memory grows per level/spawn.",
+      "fix": "On removal call geometry.dispose(), material.dispose() and texture.dispose() (traverse children); reuse shared geometry/materials via pools.",
+      "see": "web-games.md",
+      "examples": {
+        "path": "src/spawner.ts",
+        "bad": "import * as THREE from 'three';\nexport function despawn(enemy) { scene.remove(enemy.mesh); }",
+        "good": "import * as THREE from 'three';\nexport function despawn(enemy) { scene.remove(enemy.mesh); enemy.mesh.geometry.dispose(); enemy.mesh.material.dispose(); }"
+      }
+    },
+    {
+      "id": "client-reports-outcome",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|gd)$",
+      "match": "\\b(?:socket|ws|room|channel|conn|client)\\.(?:emit|send)\\(\\s*['\"](?:score|setScore|submitScore|addCoins|addGold|reward|claimReward|kill|hit|damage|win)['\"]|\\brpc(?:_id)?\\([^\\n]{0,20}[\"'](?:add|set|submit)_(?:score|coins|gold|xp)[\"']",
+      "message": "Client tells the server its score, coins, hits or win, so every player can edit the request and grant themselves anything.",
+      "fix": "Send inputs/actions only; the server simulates, validates rates and ranges, and computes scores, damage and rewards itself.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "src/net/client.ts",
+        "bad": "socket.emit('submitScore', { score: player.score });",
+        "good": "socket.emit('input', { seq, dx, dy, fire });"
+      }
+    },
+    {
+      "id": "unity-null-propagation-on-component",
+      "severity": "medium",
+      "files": "\\.cs$",
+      "when": "UnityEngine",
+      "match": "(?:\\bGetComponent(?:InChildren|InParent)?<[^>\\n]{1,60}>\\(\\s*\\)|\\bGetComponent(?:InChildren|InParent)?\\(\\s*typeof\\([^)\\n]{1,60}\\)\\s*\\)|\\bGameObject\\.Find(?:WithTag)?\\([^()\\n]{0,80}\\)|\\btransform\\.Find\\([^()\\n]{0,80}\\)|\\bFind(?:First|Any)ObjectByType<[^>\\n]{1,60}>\\(\\s*\\))\\s*(?:\\?\\.|\\?\\?)",
+      "message": "?. or ?? on a Unity object bypasses Unity's == null check: destroyed or missing components slip through and throw MissingReferenceException.",
+      "fix": "Use TryGetComponent(out var c), or an explicit if (c == null) / if (!c) check instead of ?. and ?? on UnityEngine.Object values.",
+      "see": "unity.md",
+      "examples": {
+        "path": "Assets/Scripts/Health.cs",
+        "bad": "using UnityEngine;\npublic class Health : MonoBehaviour {\n  void Awake() {\n    var rb = GetComponent<Rigidbody>() ?? gameObject.AddComponent<Rigidbody>();\n  }\n}",
+        "good": "using UnityEngine;\npublic class Health : MonoBehaviour {\n  void Awake() {\n    if (!TryGetComponent(out Rigidbody rb)) rb = gameObject.AddComponent<Rigidbody>();\n  }\n}"
+      }
+    },
+    {
+      "id": "unity-continuous-force-in-update",
+      "severity": "medium",
+      "files": "\\.cs$",
+      "when": "UnityEngine",
+      "match": "\\bvoid\\s+Update\\s*\\(\\s*\\)\\s*\\{?[^\\n]{0,80}\\n(?:(?![^\\n]{0,200}\\bvoid\\s)[^\\n]{0,200}\\n){0,12}?(?![^\\n]{0,200}\\bvoid\\s)[^\\n]{0,200}\\.Add(?:Relative)?(?:Force|Torque)\\((?![^\\n]{0,200}(?:Impulse|VelocityChange))[^\\n]{0,200}",
+      "message": "Continuous AddForce/AddTorque in Update: force is applied once per rendered frame, so acceleration changes with frame rate.",
+      "fix": "Read input in Update, apply continuous forces in FixedUpdate; one-shot impulses (ForceMode.Impulse/VelocityChange) on a press are fine in Update.",
+      "see": "unity.md",
+      "examples": {
+        "path": "Assets/Scripts/Thruster.cs",
+        "bad": "using UnityEngine;\npublic class Thruster : MonoBehaviour {\n  void Update()\n  {\n    if (Input.GetKey(KeyCode.W)) rb.AddForce(transform.forward * thrust);\n  }\n}",
+        "good": "using UnityEngine;\npublic class Thruster : MonoBehaviour {\n  bool thrusting;\n  void Update()\n  {\n    thrusting = Input.GetKey(KeyCode.W);\n  }\n  void FixedUpdate() { if (thrusting) rb.AddForce(transform.forward * thrust); }\n}"
+      }
+    },
+    {
+      "id": "addressables-handle-never-released",
+      "severity": "medium",
+      "files": "\\.cs$",
+      "when": "Addressables",
+      "match": "\\bAddressables\\.(?:LoadAssetAsync|LoadAssetsAsync|InstantiateAsync|LoadSceneAsync)\\b",
+      "unless": "\\bAddressables\\.Release(?:Instance)?\\b|\\.Release\\(\\)|UnloadSceneAsync|autoReleaseHandle",
+      "message": "Addressables load with no Release anywhere in the file: handles keep bundles and assets resident, so memory grows every load.",
+      "fix": "Keep the AsyncOperationHandle and call Addressables.Release(handle) / ReleaseInstance(go) when done (e.g. OnDestroy).",
+      "see": "unity.md",
+      "examples": {
+        "path": "Assets/Scripts/EnemySpawner.cs",
+        "bad": "using UnityEngine.AddressableAssets;\npublic class EnemySpawner {\n  async void Spawn() {\n    var go = await Addressables.InstantiateAsync(\"Enemy\").Task;\n  }\n}",
+        "good": "using UnityEngine.AddressableAssets;\npublic class EnemySpawner {\n  async void Spawn() {\n    var go = await Addressables.InstantiateAsync(\"Enemy\").Task;\n  }\n  void Despawn(GameObject go) { Addressables.ReleaseInstance(go); }\n}"
+      }
+    },
+    {
+      "id": "unreal-raw-uobject-member",
+      "severity": "medium",
+      "files": "\\.h$",
+      "when": "\\bU(?:CLASS|STRUCT)\\s*\\(",
+      "match": "(?<!UPROPERTY\\([^;]{0,400}\\)[^;\\n]{0,200}\\r?\\n(?:[ \\t]*(?://|/\\*|\\*)[^\\n]{0,200}\\r?\\n){0,4})^[ \\t]+(?:[UA][A-Z][A-Za-z0-9_]{1,60}\\s*\\*|TObjectPtr<\\s*[UA][A-Z][A-Za-z0-9_]{1,60}\\s*>)\\s*[A-Za-z_]\\w{0,60}\\s*(?:=\\s*nullptr\\s*)?;",
+      "message": "UObject/Actor pointer member without UPROPERTY: GC neither keeps it alive nor nulls it, so it dangles after destroy or level change and crashes later.",
+      "fix": "Declare UPROPERTY() TObjectPtr<UFoo> Foo; use TWeakObjectPtr for non-owning refs; non-UObject owners use FGCObject or TStrongObjectPtr.",
+      "see": "unreal.md",
+      "examples": {
+        "path": "Source/Game/Public/EnemySpawner.h",
+        "bad": "UCLASS()\nclass AEnemySpawner : public AActor\n{\n\tGENERATED_BODY()\n\tAActor* SpawnPoint;\n};",
+        "good": "UCLASS()\nclass AEnemySpawner : public AActor\n{\n\tGENERATED_BODY()\n\tUPROPERTY(EditAnywhere, meta = (AllowPrivateAccess = \"true\"))\n\tTObjectPtr<AActor> SpawnPoint;\n};"
+      }
+    }
+  ]
+}

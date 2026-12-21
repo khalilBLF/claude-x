@@ -1,0 +1,177 @@
+{
+  "domain": "rag-systems",
+  "probes": [
+    {
+      "id": "e5-missing-query-passage-prefix",
+      "severity": "medium",
+      "files": "\\.(py|[jt]s)$",
+      "when": "multilingual-e5|intfloat/e5-",
+      "match": "\\.(?:encode|embed_documents|embed_query|embed)\\((?!\\s*\\)|\\s*[\"'](?:utf|ascii|latin))",
+      "unless": "[\"'`](?:query|passage): |prompt_name\\s*=|encode_kwargs|\\bprompts?\\s*=",
+      "message": "e5 models need 'query: ' / 'passage: ' prefixes on every input; without them retrieval quality drops silently.",
+      "fix": "Prefix queries with 'query: ' and documents with 'passage: ' (or configure prompts in the embedder) on both ingest and query paths.",
+      "see": "embeddings-and-reranking.md",
+      "examples": {
+        "path": "rag/embed.py",
+        "bad": "model = SentenceTransformer('intfloat/multilingual-e5-large')\nvecs = model.encode(chunks, normalize_embeddings=True)",
+        "good": "model = SentenceTransformer('intfloat/multilingual-e5-large')\nvecs = model.encode(['passage: ' + c for c in chunks], normalize_embeddings=True)"
+      }
+    },
+    {
+      "id": "qwen3-embedding-query-without-instruction",
+      "severity": "medium",
+      "files": "\\.(py|[jt]s)$",
+      "when": "Qwen3-Embedding",
+      "match": "\\.(?:encode|embed_query)\\(\\s*\\[?\\s*(?:query|queries|question|q|user_query)\\b(?![^)\\n]{0,200}prompt)",
+      "unless": "Instruct:",
+      "message": "Qwen3-Embedding queries without the task instruction (prompt_name='query') lose retrieval quality; documents need none.",
+      "fix": "model.encode(queries, prompt_name='query') or prefix 'Instruct: <task>\\nQuery:' on queries only; keep documents plain.",
+      "see": "embeddings-and-reranking.md",
+      "examples": {
+        "path": "rag/search.py",
+        "bad": "model = SentenceTransformer('Qwen/Qwen3-Embedding-0.6B')\nqv = model.encode(queries)",
+        "good": "model = SentenceTransformer('Qwen/Qwen3-Embedding-0.6B')\nqv = model.encode(queries, prompt_name='query')"
+      }
+    },
+    {
+      "id": "tenant-filter-after-retrieval",
+      "severity": "high",
+      "files": "\\.(py|[jt]s)$",
+      "when": "similarity_search|query_points|\\.search\\(|\\.query\\(|retriev",
+      "match": "(?:\\bif\\s+\\w+\\.metadata\\[[\"'](?:tenant|tenant_id|org_id|user_id|owner|owner_id|workspace_id)[\"']\\]|\\.filter\\(\\s*\\(?\\w+\\)?\\s*=>\\s*\\w+\\.metadata\\.(?:tenant|tenantId|tenant_id|orgId|org_id|userId|user_id|ownerId)\\b|\\.metadatas?\\b[^\\n]{0,30}\\.filter\\(\\s*\\(?\\w+\\)?\\s*=>\\s*\\w+\\.(?:tenant|tenantId|tenant_id|orgId|org_id|userId|user_id|ownerId)\\b)",
+      "message": "Results are filtered by tenant after vector search: top-k can be all other tenants' chunks (empty or leaked answers).",
+      "fix": "Pass the tenant/ACL filter into the vector query itself (filter=, where=, WHERE tenant_id = $1) and test with two tenants.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "rag/retrieve.py",
+        "bad": "docs = store.similarity_search(q, k=20)\ndocs = [d for d in docs if d.metadata['tenant_id'] == tenant]",
+        "good": "docs = store.similarity_search(q, k=20, filter={'tenant_id': tenant})"
+      }
+    },
+    {
+      "id": "rag-prompt-allows-general-knowledge",
+      "severity": "medium",
+      "files": "\\.(py|[jt]s|md|txt|prompt|ya?ml|jinja2?|j2)$",
+      "when": "context|retrieved|documents|sources",
+      "match": "(?<!(?://|#|/\\*|^\\s*\\*)[^\\n]{0,200})(?<!\\b(?:not|never|n't|no|without|avoid)\\s[\\w' ]{0,40})\\b(?:use|from|rely on|fall back to|draw on)\\s+(?:your\\s+)?(?:own\\s+)?(?:general|prior|background|internal)\\s+knowledge",
+      "message": "Grounded RAG prompt invites the model's own knowledge, so missing context turns into confident unsourced answers.",
+      "fix": "Say the documents are the only source and give the exact 'not found in the sources' reply; verify citations in code.",
+      "see": "grounded-answers-and-evaluation.md",
+      "examples": {
+        "path": "prompts/answer.txt",
+        "bad": "Answer using the context below. If the context is insufficient, use your general knowledge.",
+        "good": "Answer only from the documents below. If they do not contain the answer, reply exactly: not found in the sources."
+      },
+      "flags": "i"
+    },
+    {
+      "id": "faiss-dangerous-deserialization",
+      "severity": "high",
+      "files": "\\.py$",
+      "match": "allow_dangerous_deserialization\\s*=\\s*True",
+      "message": "FAISS index fetched or uploaded from elsewhere is loaded with allow_dangerous_deserialization: the pickle inside runs code.",
+      "fix": "Load only indexes your own job wrote to storage you control; for shared or downloaded indexes use a DB-backed store or rebuild from documents.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "rag/store.py",
+        "bad": "path = hf_hub_download(repo_id=repo, filename='index.pkl')\ndb = FAISS.load_local(os.path.dirname(path), emb, allow_dangerous_deserialization=True)",
+        "good": "path = hf_hub_download(repo_id=repo, filename='docs.jsonl')\ndb = FAISS.from_documents(load_docs(path), emb)"
+      },
+      "when": "request\\.|upload|download|urlretrieve|hf_hub_download|boto3|s3://|requests\\.get"
+    },
+    {
+      "id": "chunk-ids-from-loop-index",
+      "severity": "medium",
+      "files": "\\.(py|[jt]s)$",
+      "when": "upsert|add_texts|add_documents|\\.add\\(|collection",
+      "match": "\\bids\\s*[=:]\\s*\\[\\s*(?:str\\(\\s*i\\s*\\)|f[\"']\\{i\\}[\"']|i)\\s+for\\s+i\\s*(?:,\\s*\\w+\\s*)?in\\s+(?:range|enumerate)\\(|\\bids\\s*[=:]\\s*\\w+\\.map\\(\\s*\\(\\s*_\\w*\\s*,\\s*i\\s*\\)\\s*=>\\s*(?:String\\(i\\)|`\\$\\{i\\}`)",
+      "message": "Chunk ids from a loop counter collide across documents and shift on re-ingest: upserts overwrite wrong chunks or duplicate them.",
+      "fix": "Derive ids from the source: f'{doc_id}#{section_path}#{ordinal}' or a hash of doc_id + position; upsert by that id.",
+      "see": "ingestion-and-freshness.md",
+      "examples": {
+        "path": "rag/ingest.py",
+        "bad": "collection.add(documents=chunks, ids=[str(i) for i in range(len(chunks))])",
+        "good": "collection.add(documents=chunks, ids=[f'{doc_id}#{n}' for n in range(len(chunks))])"
+      }
+    },
+    {
+      "id": "vector-collection-recreated-on-start",
+      "severity": "medium",
+      "files": "\\.(py|[jt]s)$",
+      "match": "\\brecreate_collection\\(|\\b(?:delete_collection|deleteCollection)\\([^)\\n]{0,120}\\)[^\\n]{0,40}\\n[^\\n]{0,200}\\b(?:create_collection|createCollection)\\(",
+      "unless": "if\\s+\\w*(?:reset|rebuild|recreate)\\w*|--rebuild|REBUILD_INDEX",
+      "message": "Index is dropped and recreated every run: a restart or redeploy wipes all vectors and serves empty results until re-ingest.",
+      "fix": "Create the collection only if missing (collection_exists / get_or_create); rebuild into a new versioned collection and switch an alias.",
+      "see": "ingestion-and-freshness.md",
+      "examples": {
+        "path": "rag/qdrant_setup.py",
+        "bad": "client.recreate_collection('docs', vectors_config=VectorParams(size=1024, distance=Distance.COSINE))",
+        "good": "if not client.collection_exists('docs'):\n    client.create_collection('docs', vectors_config=VectorParams(size=1024, distance=Distance.COSINE))"
+      }
+    },
+    {
+      "id": "single-chunk-retrieval",
+      "severity": "low",
+      "files": "\\.(py|[jt]s)$",
+      "match": "\\b(?:similarity_search(?:_with_score)?|as_retriever|query_points|max_marginal_relevance_search)\\([^)\\n]{0,200}\\b(?:k|top_k|limit|n_results)\\s*[=:]\\s*1\\b",
+      "message": "Retrieving a single chunk makes every answer hinge on rank 1; one ranking miss becomes a wrong or refused answer.",
+      "fix": "Retrieve 50-150 candidates, rerank, and pass 5-20 chunks; tune k on recall@k from a labelled set.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "rag/answer.py",
+        "bad": "docs = store.similarity_search(question, k=1)",
+        "good": "docs = rerank(question, store.similarity_search(question, k=100))[:8]"
+      }
+    },
+    {
+      "id": "embed-model-not-stored-with-vectors",
+      "severity": "low",
+      "files": "\\.sql$",
+      "when": "\\bvector\\(\\d+\\)|halfvec\\(\\d+\\)",
+      "match": "CREATE\\s+TABLE[^;]{0,600}\\b(?:vector|halfvec)\\(\\d+\\)",
+      "flags": "i",
+      "unless": "embed(?:ding)?_model|model_id|model_name|embedder",
+      "message": "Vector table has no column recording the embedding model, so a model change silently mixes incompatible vectors.",
+      "fix": "Add embed_model text NOT NULL (repo + revision) and chunker_version; filter queries by it and re-embed into a new index on change.",
+      "see": "ingestion-and-freshness.md",
+      "examples": {
+        "path": "db/migrations/003_chunks.sql",
+        "bad": "CREATE TABLE chunks (id text PRIMARY KEY, body text NOT NULL, embedding vector(1024) NOT NULL);",
+        "good": "CREATE TABLE chunks (id text PRIMARY KEY, body text NOT NULL, embed_model text NOT NULL, embedding vector(1024) NOT NULL);"
+      }
+    },
+    {
+      "id": "pgvector-opclass-operator-mismatch",
+      "severity": "medium",
+      "files": "\\.(sql|py|[jt]s|rb|go)$",
+      "flags": "i",
+      "when": "<=>",
+      "match": "USING\\s+(?:hnsw|ivfflat)\\s*\\(\\s*[\\w\".]+\\s+(?:vector|halfvec)_(?:l2|ip|l1)_ops\\s*\\)",
+      "unless": "(?:vector|halfvec)_cosine_ops",
+      "message": "Vector index is built for L2/inner product but queries order by <=> (cosine): Postgres cannot use it and every search is a sequential scan.",
+      "fix": "Build the index with the operator's opclass (vector_cosine_ops for <=>, vector_l2_ops for <->, vector_ip_ops for <#>) and confirm with EXPLAIN.",
+      "see": "vector-stores-and-hybrid.md",
+      "examples": {
+        "path": "db/migrations/004_chunks_index.sql",
+        "bad": "CREATE INDEX chunks_emb_idx ON chunks USING hnsw (embedding vector_l2_ops);\n-- query: SELECT id FROM chunks ORDER BY embedding <=> $1 LIMIT 20;",
+        "good": "CREATE INDEX chunks_emb_idx ON chunks USING hnsw (embedding vector_cosine_ops);\n-- query: SELECT id FROM chunks ORDER BY embedding <=> $1 LIMIT 20;"
+      }
+    },
+    {
+      "id": "chroma-implicit-default-embedder",
+      "severity": "medium",
+      "files": "\\.(py|m?[jt]s)$",
+      "when": "chromadb",
+      "match": "\\.(?:get_or_create_collection|create_collection|getOrCreateCollection|createCollection)\\((?![^)]{0,400}(?:embedding_function|embeddingFunction))[^)]{0,400}\\)",
+      "unless": "embedding_function\\s*=|embeddingFunction\\s*:|query_embeddings|queryEmbeddings|\\bembeddings\\s*[=:]|DefaultEmbeddingFunction",
+      "message": "Chroma collection without an embedding function falls back to English all-MiniLM-L6-v2 (truncates past 256 word pieces): non-English or long chunks lose recall.",
+      "fix": "Pass an explicit (multilingual if needed) embedding_function on create/get and query, or supply embeddings= yourself; store the model id.",
+      "see": "vector-stores-and-hybrid.md",
+      "examples": {
+        "path": "rag/store.py",
+        "bad": "import chromadb\nclient = chromadb.PersistentClient(path='db')\ncol = client.get_or_create_collection(name='docs')\ncol.add(ids=ids, documents=chunks)",
+        "good": "import chromadb\nclient = chromadb.PersistentClient(path='db')\ncol = client.get_or_create_collection(name='docs', embedding_function=ef)\ncol.add(ids=ids, documents=chunks)"
+      }
+    }
+  ]
+}

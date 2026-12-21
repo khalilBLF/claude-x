@@ -1,0 +1,180 @@
+{
+  "domain": "mobile",
+  "probes": [
+    {
+      "id": "token-in-plain-storage",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|dart|kt|java)$",
+      "flags": "i",
+      "match": "AsyncStorage\\.(setItem|multiSet)\\(\\s*[\\w.]*\\s*['\"`]?[^'\"`\\n,]{0,40}(token|jwt|password|secret|session)|\\.setString\\(\\s*['\"][^'\"\\n]{0,40}(token|jwt|password|secret)|\\.putString\\(\\s*\"[^\"\\n]{0,40}(token|jwt|password|secret)",
+      "message": "Token or password saved in plain storage (AsyncStorage, SharedPreferences): readable from backups, rooted devices and debug tools.",
+      "fix": "Store secrets with expo-secure-store / react-native-keychain / flutter_secure_storage (Keychain, Keystore); keep only non-secret prefs in plain storage.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/auth/session.ts",
+        "bad": "await AsyncStorage.setItem('accessToken', res.token);",
+        "good": "await SecureStore.setItemAsync('accessToken', res.token);"
+      }
+    },
+    {
+      "id": "expo-public-secret",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|json|ya?ml)$|(^|/)\\.env\\.(example|sample|template)$",
+      "match": "\\bEXPO_PUBLIC_\\w*(SECRET|SERVICE_ROLE|PRIVATE|ADMIN)\\w*",
+      "message": "EXPO_PUBLIC_ variable holds a secret: everything EXPO_PUBLIC_ is inlined into the app bundle and readable by anyone who downloads the app.",
+      "fix": "Keep the secret on your server (or an edge function) and call it with the user session; only public, rate-limited keys may use EXPO_PUBLIC_.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "src/lib/supabase.ts",
+        "bad": "const admin = createClient(url, process.env.EXPO_PUBLIC_SUPABASE_SERVICE_ROLE_KEY);",
+        "good": "const client = createClient(url, process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY);"
+      }
+    },
+    {
+      "id": "android-cleartext-allowed",
+      "severity": "high",
+      "files": "^(?!(.*/)?(debug|androidTest)/).*(AndroidManifest\\.xml|network_security_config\\.xml)$|(^|/)app\\.(json|config\\.[jt]s)$",
+      "match": "android:usesCleartextTraffic\\s*=\\s*\"true\"|<base-config\\b[^>]{0,200}cleartextTrafficPermitted\\s*=\\s*\"true\"|[\"']?usesCleartextTraffic[\"']?\\s*:\\s*true",
+      "message": "Release build allows plain HTTP for every host: tokens and personal data can be read or changed on public Wi-Fi.",
+      "fix": "Use HTTPS everywhere; if one legacy host needs HTTP, allow only that domain in network_security_config and keep cleartext in the debug manifest only.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "android/app/src/main/AndroidManifest.xml",
+        "bad": "<application android:name=\".MainApplication\" android:usesCleartextTraffic=\"true\">",
+        "good": "<application android:name=\".MainApplication\" android:networkSecurityConfig=\"@xml/network_security_config\">"
+      }
+    },
+    {
+      "id": "ios-ats-disabled",
+      "severity": "high",
+      "files": "(^|/)Info\\.plist$|(^|/)app\\.(json|config\\.[jt]s)$",
+      "match": "<key>NSAllowsArbitraryLoads</key>\\s*<true\\s*/>|[\"']?NSAllowsArbitraryLoads[\"']?\\s*:\\s*true",
+      "message": "App Transport Security is disabled for all hosts: plain HTTP is allowed and App Review asks for a justification.",
+      "fix": "Remove NSAllowsArbitraryLoads; use HTTPS, or add a narrow NSExceptionDomains entry for the one host that cannot use TLS yet.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "ios/App/Info.plist",
+        "bad": "<key>NSAppTransportSecurity</key>\n<dict>\n  <key>NSAllowsArbitraryLoads</key>\n  <true/>\n</dict>",
+        "good": "<key>NSAppTransportSecurity</key>\n<dict>\n  <key>NSAllowsLocalNetworking</key>\n  <true/>\n</dict>"
+      }
+    },
+    {
+      "id": "webview-any-origin",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|kt|java)$",
+      "match": "originWhitelist=\\{\\s*\\[\\s*['\"]\\*['\"]\\s*\\]\\s*\\}|(set)?[aA]llow(Universal|File)AccessFromFileURLs(=\\{\\s*true\\s*\\}|\\s*=\\s*true\\b|\\(\\s*true\\s*\\))",
+      "message": "WebView opened too wide (any origin, or file: pages may read other files/origins): a link or redirect loads untrusted content next to your JS bridge.",
+      "fix": "List only your origins and block the rest in onShouldStartLoadWithRequest/shouldOverrideUrlLoading; keep allow*AccessFromFileURLs false; serve local HTML via WebViewAssetLoader.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "src/screens/Help.tsx",
+        "bad": "<WebView source={{ uri: helpUrl }} originWhitelist={['*']} />",
+        "good": "<WebView source={{ uri: helpUrl }} originWhitelist={['https://help.example.com']} />"
+      }
+    },
+    {
+      "id": "scrollview-mapped-list",
+      "severity": "low",
+      "files": "\\.(m?[jt]sx)$",
+      "match": "<ScrollView\\b(?![^>]{0,300}\\bhorizontal\\b)[^>]{0,300}>\\s*\\{\\s*[\\w.?]{1,60}\\.map\\(",
+      "message": "List rendered with .map() inside a ScrollView: every row mounts at once, so long lists jank, use memory and start slowly on low-end Android.",
+      "fix": "Use FlashList (or FlatList) with estimatedItemSize/keyExtractor for lists that can exceed one screen; keep ScrollView for short static content.",
+      "see": "MODULE.md#performance",
+      "examples": {
+        "path": "src/screens/Orders.tsx",
+        "bad": "<ScrollView>\n  {orders.map((o) => <OrderRow key={o.id} order={o} />)}\n</ScrollView>",
+        "good": "<FlashList data={orders} renderItem={({ item }) => <OrderRow order={item} />} keyExtractor={(o) => o.id} />"
+      }
+    },
+    {
+      "id": "mobile-log-credentials",
+      "severity": "medium",
+      "files": "\\.(dart|kt|java|swift|m)$",
+      "when": "package:flutter|import android|import (SwiftUI|UIKit|Foundation|os)\\b|<UIKit/",
+      "flags": "i",
+      "match": "\\b(debugPrint|print|log|Log\\.[dviwe]|Timber\\.[dviwe]|NSLog|os_log|logger\\.\\w+|Logger\\(\\)\\.\\w+)\\([^\\n]{0,160}?(\\$\\{?|\\\\\\(|%@[^\\n]{0,80}?,\\s*|,\\s*|\\+\\s*)[\\w.]{0,40}?\\b(((access|refresh|id|auth|session|fcm|push|device)_?)?token|jwt|password|passwd|secret|api_?key|authorization|bearer)\\b(?![^\\n]{0,40}privacy:\\s*\\.private)",
+      "message": "Credential in a native/Flutter log: logcat, the iOS unified log and crash collectors keep it, and debug tools or adb on the device can read it.",
+      "fix": "Log a user id or short hash, never the token; Swift Logger: \\(x, privacy: .private); strip debug logs in release (kDebugMode, R8 -assumenosideeffects).",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "lib/auth/session_service.dart",
+        "bad": "import 'package:flutter/foundation.dart';\nvoid onLogin(Session s) {\n  debugPrint('login ok, token=${s.accessToken}');\n}",
+        "good": "import 'package:flutter/foundation.dart';\nvoid onLogin(Session s) {\n  debugPrint('login ok, user=${s.userId}');\n}"
+      },
+      "unless": "redact|mask\\(|scrub"
+    },
+    {
+      "id": "ota-runtime-version-manual",
+      "severity": "medium",
+      "files": "(^|/)app\\.(json|config\\.[jt]s)$",
+      "match": "[\"']?runtimeVersion[\"']?\\s*:\\s*([\"'][^\"'\\n]{1,40}[\"']|\\{\\s*[\"']?policy[\"']?\\s*:\\s*[\"']sdkVersion[\"'])",
+      "message": "runtimeVersion is a fixed string or sdkVersion: a native change can ship without a bump, and the next OTA update crashes old binaries at launch.",
+      "fix": "Use \"runtimeVersion\": { \"policy\": \"fingerprint\" } so any native change produces a new runtime; publish updates only to matching binaries.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "app.json",
+        "bad": "{ \"expo\": { \"name\": \"shop\", \"runtimeVersion\": \"1.0.0\" } }",
+        "good": "{ \"expo\": { \"name\": \"shop\", \"runtimeVersion\": { \"policy\": \"fingerprint\" } } }"
+      }
+    },
+    {
+      "id": "android-debuggable-release",
+      "severity": "high",
+      "files": "^(?!(.*/)?(debug|androidTest)/).*(AndroidManifest\\.xml|build\\.gradle(\\.kts)?)$",
+      "match": "android:debuggable[ \\t]*=[ \\t]*\"true\"|^[ \\t]*(release|getByName\\(\"release\"\\))[ \\t]*\\{[^}]{0,400}?\\b(isDebuggable|debuggable)[ \\t]*=?[ \\t]*true",
+      "message": "Release build is debuggable: anyone with adb can attach a debugger, read app-private data and run code as the app; Play rejects debuggable uploads.",
+      "fix": "Remove android:debuggable from the manifest and debuggable from the release buildType; the debug buildType sets it automatically.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "android/app/build.gradle.kts",
+        "bad": "android {\n  buildTypes {\n    release {\n      isMinifyEnabled = true\n      isDebuggable = true\n    }\n  }\n}",
+        "good": "android {\n  buildTypes {\n    release {\n      isMinifyEnabled = true\n      isShrinkResources = true\n    }\n  }\n}"
+      }
+    },
+    {
+      "id": "flutter-setstate-after-await",
+      "severity": "medium",
+      "files": "\\.dart$",
+      "match": "\\bawait [^;]{1,200};[ \\t]*\\n[ \\t]*setState\\(",
+      "unless": "\\bmounted\\b",
+      "message": "setState right after an await with no mounted check: if the user left the screen meanwhile it throws 'setState() called after dispose()'.",
+      "fix": "After the await, add: if (!mounted) return; (or context.mounted for BuildContext use) before setState or navigation.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "lib/screens/orders_screen.dart",
+        "bad": "Future<void> _load() async {\n  final orders = await api.fetchOrders();\n  setState(() => _orders = orders);\n}",
+        "good": "Future<void> _load() async {\n  final orders = await api.fetchOrders();\n  if (!mounted) return;\n  setState(() => _orders = orders);\n}"
+      }
+    },
+    {
+      "id": "mobile-cleartext-endpoint",
+      "severity": "medium",
+      "files": "^(?!.*(^|/)tests?\\.[jt]sx?$).*\\.(m?[jt]sx?|dart|kt|swift)$",
+      "when": "react-native|from ['\"]expo|package:flutter|import android\\.|import SwiftUI|import UIKit",
+      "match": "(?<!(schema|xmlns|namespace)[\"']?\\s{0,2}[:=]\\s{0,2})[\"'`]http://(?!localhost\\b|127\\.0\\.0\\.1|0\\.0\\.0\\.0|10\\.0\\.2\\.2|10\\.\\d|192\\.168\\.|172\\.(1[6-9]|2\\d|3[01])\\.|[\\w-]*\\.local\\b|(local|your|my)[-_]?(ip|server|host)\\b|(www\\.)?example\\.(com|org|net)\\b|schemas\\.android\\.com|www\\.w3\\.org)[a-z0-9][\\w.-]{2,}",
+      "message": "Plain-HTTP endpoint in app code: Android blocks cleartext and iOS ATS blocks it in release, so it works in dev then fails for users; traffic is readable.",
+      "fix": "Serve the API over HTTPS and use an https:// base URL from config; keep http only for local dev hosts.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "src/api/client.ts",
+        "bad": "import { Platform } from 'react-native';\nexport const API = 'http://api.myshop.dz/v1';",
+        "good": "import { Platform } from 'react-native';\nexport const API = 'https://api.myshop.dz/v1';"
+      }
+    },
+    {
+      "id": "android-pendingintent-no-mutability",
+      "severity": "medium",
+      "files": "\\.(kt|java)$",
+      "match": "\\bPendingIntent\\.get(Activity|Activities|Broadcast|Service|ForegroundService)\\(",
+      "unless": "FLAG_(IM)?MUTABLE|PendingIntentCompat",
+      "message": "PendingIntent created without FLAG_IMMUTABLE/FLAG_MUTABLE: on targetSdk 31+ it throws IllegalArgumentException at runtime (notifications, alarms, widgets).",
+      "fix": "Add PendingIntent.FLAG_IMMUTABLE (or FLAG_MUTABLE only when an inline reply/bubble must fill the intent): flags = FLAG_UPDATE_CURRENT or FLAG_IMMUTABLE.",
+      "see": "MODULE.md#failure-catalog",
+      "examples": {
+        "path": "app/src/main/java/dz/shop/notify/Notifier.kt",
+        "bad": "val pi = PendingIntent.getActivity(ctx, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT)",
+        "good": "val pi = PendingIntent.getActivity(ctx, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)"
+      }
+    }
+  ]
+}

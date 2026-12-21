@@ -1,0 +1,166 @@
+{
+  "domain": "embedded-linux",
+  "probes": [
+    {
+      "id": "sysfs-gpio-interface",
+      "severity": "medium",
+      "files": "\\.(sh|bash|py|c|cc|cpp|h|js|ts|go|rs|service)$",
+      "match": "/sys/class/gpio/(export|unexport|gpio\\d+)",
+      "message": "Uses the deprecated sysfs GPIO interface: global numbers shift between kernels and boards, so the wrong pin toggles or export fails.",
+      "fix": "Use libgpiod v2 (/dev/gpiochipN): find the chip by label, request lines by offset with a consumer name (Python gpiod.request_lines, C gpiod_chip_request_lines).",
+      "see": "peripherals-userspace.md",
+      "examples": {
+        "path": "scripts/relay_on.py",
+        "bad": "open(\"/sys/class/gpio/export\", \"w\").write(\"17\")\nopen(\"/sys/class/gpio/gpio17/value\", \"w\").write(\"1\")",
+        "good": "with gpiod.request_lines(chip_by_label(\"pinctrl-rp1\"), consumer=\"relay\", config=cfg) as req:\n    req.set_value(17, Value.ACTIVE)"
+      }
+    },
+    {
+      "id": "gpiochip-number-hardcoded",
+      "severity": "medium",
+      "files": "\\.(sh|bash|py|c|cc|cpp|js|ts|go|rs)$",
+      "match": "/dev/gpiochip[1-9]\\b|[\"']gpiochip[1-9][\"']",
+      "unless": "\\.label|get_info\\(\\)|gpiod_chip_info_get_label|chip_by_label|path\\.exists\\(\\s*[\\\"']/dev/gpiochip|Path\\(\\s*[\\\"']/dev/gpiochip\\d[\\\"']\\)\\.exists",
+      "message": "Hardcoded gpiochip number: on Raspberry Pi 5 the header chip moved from gpiochip4 to gpiochip0 in a kernel update, so this path breaks.",
+      "fix": "Look the chip up by its label (pinctrl-rp1 on Pi 5, pinctrl-bcm2711 on Pi 4) or by line name, then request lines on that path.",
+      "see": "peripherals-userspace.md",
+      "examples": {
+        "path": "app/relay.py",
+        "bad": "with gpiod.request_lines(\"/dev/gpiochip4\", consumer=\"relay\", config=cfg) as req:\n    req.set_value(17, Value.ACTIVE)",
+        "good": "path = chip_by_label(\"pinctrl-rp1\")\nwith gpiod.request_lines(path, consumer=\"relay\", config=cfg) as req:\n    req.set_value(17, Value.ACTIVE)"
+      }
+    },
+    {
+      "id": "dev-mem-register-access",
+      "severity": "medium",
+      "files": "\\.(c|cc|cpp|h|py|rs|go)$",
+      "match": "[\"']/dev/mem[\"']",
+      "message": "Maps /dev/mem to poke peripheral registers: needs root, bypasses and races kernel drivers, and breaks on new SoCs (Pi 5 GPIO is on RP1).",
+      "fix": "Use the kernel interfaces: libgpiod for GPIO, /sys/class/pwm for PWM, spidev/i2c-dev or a device tree overlay with a kernel driver.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/gpio_fast.c",
+        "bad": "int fd = open(\"/dev/mem\", O_RDWR | O_SYNC);\nvolatile uint32_t *gpio = mmap(NULL, 4096, PROT_READ|PROT_WRITE, MAP_SHARED, fd, GPIO_BASE);",
+        "good": "struct gpiod_chip *chip = gpiod_chip_open(path);\nstruct gpiod_line_request *req = gpiod_chip_request_lines(chip, rcfg, lcfg);"
+      }
+    },
+    {
+      "id": "yocto-debug-login-features",
+      "severity": "high",
+      "files": "\\.(conf|bb|bbappend|inc)$",
+      "match": "^\\s*(EXTRA_IMAGE_FEATURES|IMAGE_FEATURES)(:append)?\\s*[+?:]?=\\s*\"[^\"\\n]{0,200}\\b(debug-tweaks|empty-root-password|allow-empty-password|allow-root-login)\\b",
+      "message": "Image features allow root login with an empty password; if this config builds the product image, every device ships wide open.",
+      "fix": "Drop these features from production configs (keep them in a dev-only conf or kas overlay), set a root password hash via EXTRA_USERS_PARAMS or disable root login.",
+      "see": "yocto-buildroot.md",
+      "examples": {
+        "path": "conf/local.conf",
+        "bad": "EXTRA_IMAGE_FEATURES ?= \"debug-tweaks\"",
+        "good": "EXTRA_IMAGE_FEATURES ?= \"read-only-rootfs\""
+      }
+    },
+    {
+      "id": "yocto-autorev",
+      "severity": "medium",
+      "files": "\\.(bb|bbappend|inc|conf)$",
+      "match": "^\\s*SRCREV\\w*(:\\w+)?\\s*\\??=\\s*\"\\$\\{AUTOREV\\}\"",
+      "message": "SRCREV follows the branch head (AUTOREV): two builds of the same release produce different firmware and fleet bugs cannot be reproduced.",
+      "fix": "Pin SRCREV to a full commit hash per release; use AUTOREV only in a developer-only include that release builds do not read.",
+      "see": "yocto-buildroot.md",
+      "examples": {
+        "path": "meta-acme/recipes-apps/gateway/gateway_git.bb",
+        "bad": "SRC_URI = \"git://git.example.com/gateway.git;protocol=https;branch=main\"\nSRCREV = \"${AUTOREV}\"",
+        "good": "SRC_URI = \"git://git.example.com/gateway.git;protocol=https;branch=main\"\nSRCREV = \"4f2c9a1d0b7e8c6a5f3e2d1c0b9a8f7e6d5c4b3a\""
+      }
+    },
+    {
+      "id": "buildroot-empty-root-password",
+      "severity": "high",
+      "files": "(^|/)[\\w.-]*defconfig$|(^|/)\\.config$",
+      "match": "^BR2_TARGET_GENERIC_ROOT_PASSWD=\"\"\\s*$",
+      "unless": "^# BR2_TARGET_ENABLE_ROOT_LOGIN is not set",
+      "message": "Buildroot image with root login enabled and an empty root password: anyone with the serial console or network login owns the device.",
+      "fix": "Set BR2_TARGET_GENERIC_ROOT_PASSWD (hashed via BR2_TARGET_GENERIC_PASSWD_METHOD) or disable BR2_TARGET_ENABLE_ROOT_LOGIN and use SSH keys.",
+      "see": "yocto-buildroot.md",
+      "examples": {
+        "path": "configs/acme_gateway_defconfig",
+        "bad": "BR2_aarch64=y\nBR2_TARGET_GENERIC_ROOT_PASSWD=\"\"",
+        "good": "BR2_aarch64=y\n# BR2_TARGET_ENABLE_ROOT_LOGIN is not set\nBR2_TARGET_GENERIC_ROOT_PASSWD=\"\""
+      }
+    },
+    {
+      "id": "fstab-root-rw-with-atime",
+      "severity": "low",
+      "files": "^(?!.*(x86|qemu|pc_x86)).*(^|/)fstab$",
+      "match": "^\\S+\\s+/\\s+(ext4|ext3|f2fs|btrfs)\\s+(?![^\\s]{0,200}?(?<![\\w-])(?:noatime|ro|relatime)(?![\\w-]))[^\\s]+",
+      "message": "Root mounted read-write with atime updates on flash: every file read becomes a write, wearing SD/eMMC and widening the corruption window on power loss.",
+      "fix": "Mount root read-only (ro) with a separate /data partition, or at least add noatime; keep logs in RAM.",
+      "see": "ota-storage-boot.md",
+      "examples": {
+        "path": "board/acme/rootfs-overlay/etc/fstab",
+        "bad": "/dev/mmcblk0p2  /  ext4  defaults  0 1",
+        "good": "/dev/mmcblk0p2  /  ext4  ro,noatime  0 1"
+      }
+    },
+    {
+      "id": "journald-persistent-uncapped",
+      "severity": "low",
+      "files": "(^|/)journald\\.conf(\\.d/[^/]+\\.conf)?$",
+      "match": "^\\s*Storage\\s*=\\s*persistent\\b",
+      "unless": "^\\s*SystemMaxUse\\s*=",
+      "message": "Persistent journal on the device without a size cap: constant small writes wear the flash and the journal can fill the root partition.",
+      "fix": "Use Storage=volatile with RuntimeMaxUse= on SD cards and forward logs off-device; if logs must persist, set SystemMaxUse= on a durable data partition.",
+      "see": "ota-storage-boot.md",
+      "examples": {
+        "path": "rootfs-overlay/etc/systemd/journald.conf",
+        "bad": "[Journal]\nStorage=persistent",
+        "good": "[Journal]\nStorage=volatile\nRuntimeMaxUse=16M"
+      }
+    },
+    {
+      "id": "ota-dd-to-whole-boot-disk",
+      "severity": "high",
+      "files": "\\.(sh|bash|py)$|(^|/)(update|upgrade|ota|flash)[\\w.-]*$",
+      "when": "update|upgrade|ota|firmware",
+      "flags": "i",
+      "match": "\\bdd\\b[^\\n]{0,200}\\bof=/dev/(mmcblk0|sda|nvme0n1)([\"'\\s]|$)",
+      "message": "Update script writes an image over the whole boot disk in place: a power cut or bad image mid-write bricks the device with no fallback.",
+      "fix": "Use A/B slots (RAUC, SWUpdate, Mender): write the inactive partition, switch with a boot counter, mark good after a health check.",
+      "see": "ota-storage-boot.md",
+      "examples": {
+        "path": "scripts/ota-update.sh",
+        "bad": "curl -fsSL \"$URL\" -o /tmp/fw.img\ndd if=/tmp/fw.img of=/dev/mmcblk0 bs=4M conv=fsync",
+        "good": "rauc install \"$URL\""
+      }
+    },
+    {
+      "id": "systemd-notify-from-child",
+      "severity": "medium",
+      "files": "\\.service(\\.in)?$",
+      "when": "(?:^|\\n)\\s*(WatchdogSec\\s*=\\s*[1-9]|Type\\s*=\\s*notify)",
+      "unless": "(?:^|\\n)\\s*NotifyAccess\\s*=\\s*(all|exec)",
+      "match": "^\\s*ExecStart\\s*=\\s*[-@:+!]*\\s*(?:/usr)?/bin/(?:ba|da)?sh\\s+(?:-\\w{0,4}c\\w{0,3}\\s+[\\\"'](?!\\s*exec\\s)|[^\\s\\\"'-][^\\n]*\\.sh\\b)|^\\s*ExecStart\\s*=\\s*[-@:+!]*\\s*[^\\s\\\"']+\\.sh\\b",
+      "message": "Watchdog/notify unit starts a shell wrapper: READY=1/WATCHDOG=1 sent by the child app are rejected (NotifyAccess=main), so systemd kills it every WatchdogSec.",
+      "fix": "exec the real binary (ExecStart=/usr/bin/app or sh -c 'exec app'), or set NotifyAccess=all (exec for the ExecStart process tree).",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "meta-acme/recipes-apps/gateway/files/gateway.service",
+        "bad": "[Service]\nType=notify\nWatchdogSec=30\nExecStart=/bin/sh -c \"/usr/bin/python3 /opt/gateway/main.py\"",
+        "good": "[Service]\nType=notify\nWatchdogSec=30\nExecStart=/bin/sh -c \"exec /usr/bin/python3 /opt/gateway/main.py\""
+      }
+    },
+    {
+      "id": "yocto-old-override-syntax",
+      "severity": "medium",
+      "files": "\\.(bb|bbappend|inc|bbclass)$|(^|/)conf/[\\w.-]+\\.conf$",
+      "match": "^\\s*(?:export\\s+)?[A-Za-z][\\w${}-]*_(?:append|prepend|remove)(?:_[\\w${}-]+)?\\s*(?:\\+|\\.)?=|^\\s*(?:python\\s+)?(?:do|pkg)_\\w+_(?:append|prepend)(?:_[\\w-]+)?\\s*\\(\\)|^\\s*(?:RDEPENDS|RRECOMMENDS|FILES|RPROVIDES|RCONFLICTS|RREPLACES|INSANE_SKIP|SYSTEMD_SERVICE|ALTERNATIVE)_\\$\\{PN\\}",
+      "message": "Pre-Honister override syntax (_append, RDEPENDS_${PN}): every release since Yocto 3.4 rejects or misparses it, and all releases that accepted it are EOL.",
+      "fix": "Use colon overrides: VAR:append = \" x\", do_install:append(), RDEPENDS:${PN}; run scripts/contrib/convert-overrides.py on old layers.",
+      "see": "yocto-buildroot.md",
+      "examples": {
+        "path": "meta-acme/recipes-core/images/acme-image.bbappend",
+        "bad": "IMAGE_INSTALL_append = \" gateway\"\nRDEPENDS_${PN} += \"python3-gpiod\"",
+        "good": "IMAGE_INSTALL:append = \" gateway\"\nRDEPENDS:${PN} += \"python3-gpiod\""
+      }
+    }
+  ]
+}

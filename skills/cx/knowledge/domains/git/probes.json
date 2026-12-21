@@ -1,0 +1,150 @@
+{
+  "domain": "git",
+  "probes": [
+    {
+      "id": "conflict-markers-committed",
+      "severity": "medium",
+      "tests": true,
+      "files": "\\.(m?[jt]sx?|cjs|py|go|rs|java|kt|rb|php|cs|c|cc|cpp|h|hpp|swift|dart|vue|svelte|ya?ml|json|toml|ini|css|scss|html|sql|sh|tf)$",
+      "match": "^(<<<<<<<|>>>>>>>) \\S",
+      "message": "Merge conflict markers are committed: the file no longer parses, or worse, YAML/JSON/SQL with both sides half-applied ships to production.",
+      "fix": "Resolve the conflict by intent, delete the markers, run the file's tests; add a pre-commit check (git diff --check) to block markers.",
+      "see": "MODULE.md#verify",
+      "examples": {
+        "path": "src/config.ts",
+        "bad": "export const config = {\n<<<<<<< HEAD\n  retries: 3,\n=======\n  retries: 5,\n>>>>>>> feature/retry\n};",
+        "good": "export const config = {\n  retries: 5,\n};"
+      }
+    },
+    {
+      "id": "root-gitignore-misses-env",
+      "severity": "medium",
+      "files": "^\\.gitignore$",
+      "match": "^[ \\t]*/?(node_modules|__pycache__|\\.venv|venv|vendor|target|dist|build)/?[ \\t]*$",
+      "unless": "^[ \\t]*(/|\\*\\*/)?\\.env\\b|^[ \\t]*\\*\\.env\\b|^[ \\t]*\\.env\\*",
+      "message": "The root .gitignore does not ignore .env: the first git add -A of a local env file publishes its secrets in history.",
+      "fix": "Add .env and .env.* with !.env.example to the root .gitignore; if a .env was ever committed, rotate its secrets and git rm --cached it.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": ".gitignore",
+        "bad": "node_modules/\ndist/\n*.log",
+        "good": "node_modules/\ndist/\n*.log\n.env\n.env.*\n!.env.example"
+      }
+    },
+    {
+      "id": "lockfile-merge-driver",
+      "severity": "medium",
+      "files": "(^|/)\\.gitattributes$",
+      "match": "^[ \\t]*[^\\s#]*(lock\\.json|\\.lock|lock\\.ya?ml|go\\.sum|\\.lockb)[ \\t][^\\n]*\\bmerge=(ours|union)\\b",
+      "message": "Lockfile merged with merge=ours or union: ours silently drops the other branch's dependency changes, union writes an invalid lockfile.",
+      "fix": "Remove the merge driver (keep -diff or linguist-generated if wanted); on conflict take one side and regenerate with the package manager.",
+      "see": "history-surgery.md",
+      "examples": {
+        "path": ".gitattributes",
+        "bad": "* text=auto eol=lf\npackage-lock.json merge=ours",
+        "good": "* text=auto eol=lf\npackage-lock.json -diff linguist-generated=true"
+      }
+    },
+    {
+      "id": "push-force-without-lease",
+      "severity": "medium",
+      "files": "\\.(sh|bash|zsh|ya?ml|json|mjs|cjs|js|ts|py|ps1)$|(^|/)(Makefile|justfile|Taskfile\\.ya?ml)$|(^|/)\\.husky/|(^|/)\\.githooks/",
+      "match": "^(?![^\\n]*--force-with-lease)(?:[ \\t]*(?:-[ \\t]+)?(?:run:[ \\t]*)?|[ \\t]*\"[\\w:.-]+\"[ \\t]*:[ \\t]*\"|[^\\n#\"\\']*?(?:&&|;|\\|\\|)[ \\t]*)git\\s+push\\b(?=[^\\n]{0,200}(?:\\b(?:main|master|trunk|develop)\\b|\\brelease[\\w./-]{0,40}|--tags|refs/tags/|\\btags?_?name\\b|\\bTAG\\b|\\bv\\d+\\.\\d+))[^\\n]{0,160}?\\s(--force(?![-\\w])|-f\\b)",
+      "message": "Force push to main/release or of a tag without a lease: commits pushed meanwhile are overwritten, or a published tag silently moves.",
+      "fix": "Never force-push main, release branches or published tags; for your own branch use git push --force-with-lease --force-if-includes; cut a new tag instead of moving one.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "scripts/release.sh",
+        "bad": "git rebase origin/main\ngit push --force origin main",
+        "good": "git rebase origin/main\ngit push --force-with-lease --force-if-includes origin \"$FEATURE_BRANCH\""
+      }
+    },
+    {
+      "id": "token-in-remote-url",
+      "severity": "medium",
+      "files": "\\.(sh|bash|ya?ml|json|mjs|cjs|js|ts|py|ps1)$|(^|/)(Makefile|Dockerfile)$",
+      "match": "^(?![ \\t]*(?://|#|\\*))[^\\n]{0,300}?https://[^\\s\"\\'@/]{0,40}(TOKEN|token|ghp_|github_pat_|glpat-|PAT\\b)[^\\s\"\\'@/]{0,80}@(github\\.com|gitlab\\.com|bitbucket\\.org)",
+      "message": "Token embedded in a git remote URL: it is stored in .git/config, shown by git remote -v and in logs, and leaks with any upload of the workspace.",
+      "fix": "Use a credential helper, gh auth setup-git, or actions/checkout with persist-credentials: false and an http.extraheader scoped to the step.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "scripts/mirror.sh",
+        "bad": "git remote set-url origin \"https://${GITHUB_TOKEN}@github.com/acme/site.git\"",
+        "good": "gh auth setup-git\ngit remote set-url origin https://github.com/acme/site.git"
+      }
+    },
+    {
+      "id": "shallow-checkout-for-history-tool",
+      "severity": "medium",
+      "files": "(^|/)\\.github/workflows/[^/]+\\.ya?ml$",
+      "when": "git describe|semantic-release|setuptools[-_]scm|git-cliff|standard-version|changesets/action|git log [^\\n]{0,80}\\.\\.|nx affected|turbo run [^\\n]{0,80}--filter=[^\\n]{0,40}\\.\\.\\.\\[",
+      "match": "^[ \\t]*(?:-[ \\t]+)?uses:[ \\t]*actions/checkout@[^\\n]{0,200}\\n(?![ \\t]{0,40}with:[ \\t]{0,10}\\n(?:[ \\t]{1,40}[\\w-]{1,40}:[^\\n]{0,200}\\n){0,6}?[ \\t]{1,40}fetch-depth:[ \\t]{0,4}[\"\\']?0\\b)(?:(?! {2}[\\w-]{1,60}:[ \\t]{0,10}$)[^\\n]{0,300}\\n){0,80}?[^\\n#]{0,200}?(?:git describe|semantic-release|setuptools[-_]scm|git-cliff|standard-version|changesets/action|conventional-changelog|git log [^\\n]{0,80}\\.\\.)",
+      "message": "actions/checkout clones one commit by default, but a later step of this job derives versions, changelogs or ranges from history and tags.",
+      "fix": "Set with: fetch-depth: 0 (and fetch-tags if needed) on the checkout that feeds the history-based tool.",
+      "see": "MODULE.md#failure-catalog",
+      "examples": {
+        "path": ".github/workflows/release.yml",
+        "bad": "jobs:\n  release:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v5\n      - run: npx semantic-release",
+        "good": "jobs:\n  release:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v5\n        with:\n          fetch-depth: 0\n      - run: npx semantic-release"
+      }
+    },
+    {
+      "id": "git-tls-verify-disabled",
+      "severity": "high",
+      "files": "\\.(sh|bash|zsh|ya?ml|ps1|mjs|cjs|js|ts|py)$|(^|/)(Dockerfile[\\w.-]*|Makefile|\\.gitconfig|gitconfig|\\.envrc)$",
+      "match": "\\bhttp\\.sslVerify[ \\t\"'=]{1,4}(?:false|0)\\b|\\bsslVerify[ \\t]*=[ \\t]*false\\b|\\bGIT_SSL_NO_VERIFY[ \\t\"']*[=:][ \\t\"']*(?:1|true)\\b",
+      "flags": "i",
+      "message": "Git TLS verification disabled: anyone on the network path can serve modified code or steal the credentials sent to the remote.",
+      "fix": "Remove it; trust the internal CA instead (http.sslCAInfo=/path/ca.pem or the system store), scoped to that host with http.<url>.sslCAInfo.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "scripts/bootstrap.sh",
+        "bad": "#!/usr/bin/env bash\nset -euo pipefail\ngit config --global http.sslVerify false\ngit clone https://git.corp.example/app.git",
+        "good": "#!/usr/bin/env bash\nset -euo pipefail\ngit config --global http.https://git.corp.example/.sslCAInfo /etc/ssl/corp-ca.pem\ngit clone https://git.corp.example/app.git"
+      }
+    },
+    {
+      "id": "submodule-insecure-url",
+      "severity": "medium",
+      "files": "(^|/)\\.gitmodules$",
+      "match": "^[ \\t]*url[ \\t]*=[ \\t]*(?:http|git)://",
+      "message": "Submodule fetched over plain http:// or git://: the code can be swapped in transit and no server identity is checked (git:// is also unauthenticated).",
+      "fix": "Use https:// (or ssh) for the submodule URL, then run `git submodule sync --recursive` so existing clones pick it up.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": ".gitmodules",
+        "bad": "[submodule \"vendor/lib\"]\n\tpath = vendor/lib\n\turl = git://github.com/acme/lib.git",
+        "good": "[submodule \"vendor/lib\"]\n\tpath = vendor/lib\n\turl = https://github.com/acme/lib.git"
+      }
+    },
+    {
+      "id": "precommit-floating-rev",
+      "severity": "low",
+      "files": "(^|/)\\.pre-commit-config\\.ya?ml$",
+      "match": "^[ \\t]*rev:[ \\t]*[\"']?(?:main|master|HEAD|latest|trunk|develop|dev)[\"']?[ \\t]*(?:#[^\\n]*)?$",
+      "message": "pre-commit hook pinned to a branch: every contributor runs whatever that branch holds today (unreproducible, and a supply-chain entry point).",
+      "fix": "Pin a tag or full commit sha (`pre-commit autoupdate --freeze` writes shas with the tag as a comment) and update deliberately.",
+      "see": "history-surgery.md",
+      "examples": {
+        "path": ".pre-commit-config.yaml",
+        "bad": "repos:\n  - repo: https://github.com/astral-sh/ruff-pre-commit\n    rev: main\n    hooks:\n      - id: ruff",
+        "good": "repos:\n  - repo: https://github.com/astral-sh/ruff-pre-commit\n    rev: v0.14.0\n    hooks:\n      - id: ruff"
+      }
+    },
+    {
+      "id": "script-discards-local-work",
+      "severity": "medium",
+      "files": "(^|/)(package\\.json|Makefile|justfile|Taskfile\\.ya?ml)$|(^|/)(scripts?|bin|tools|hack)/[^/]+\\.(sh|bash|zsh|mjs|cjs|js|ts|py)$",
+      "match": "^(?![ \\t]*(?:#|//|\\*))[^\\n]{0,300}?\\bgit[ \\t]+(?:reset[ \\t]+--hard|clean[ \\t]+-(?![a-zA-Z]{0,5}X)[a-zA-Z]{0,4}f[a-zA-Z]{0,4}(?:[ \\t]+-[a-zA-Z]{1,4})?(?:[ \\t]+(?:\\.|:/)(?=[ \\t\"\\';&|`]|$)|[ \\t]*(?=[\"\\';&|`]|$))|checkout[ \\t]+(?:--[ \\t]+)?\\.(?=[ \\t\"\\';&|]|$)|restore[ \\t](?:--[a-z]{1,20}[ \\t]){0,2}\\.(?=[ \\t\"\\';&|]|$)|stash[ \\t]+(?:drop|clear))",
+      "unless": "status[ \\t]+--porcelain|diff-index[ \\t]+--quiet|diff[ \\t]+--quiet|--dry-run|\\bclean[ \\t]+-[a-zA-Z]{0,4}n",
+      "message": "Dev script runs reset --hard, clean -f on the whole tree, checkout . or stash drop with no dirty-tree check: one run deletes uncommitted work.",
+      "fix": "Refuse when the tree is dirty (`test -z \"$(git status --porcelain)\" || { echo 'commit or stash first'; exit 1; }`), or create a backup ref/stash before the reset.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "scripts/sync-main.sh",
+        "bad": "#!/usr/bin/env bash\nset -euo pipefail\ngit fetch origin\ngit reset --hard origin/main",
+        "good": "#!/usr/bin/env bash\nset -euo pipefail\ntest -z \"$(git status --porcelain)\" || { echo 'commit or stash first' >&2; exit 1; }\ngit fetch origin\ngit reset --hard origin/main"
+      }
+    }
+  ]
+}

@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="A local fixture for testing user-flow automation.">
+  <title>Ultimate Design — Flow Fixture</title>
+  <style>
+    :root { color-scheme: light; font: 16px/1.5 system-ui, sans-serif; color: #16201b; background: #f5f7f5; }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 2rem 1rem; }
+    main { width: min(100%, 38rem); margin: auto; padding: 2rem; border: 1px solid #cbd5cd; border-radius: 1rem; background: #fff; }
+    label { display: block; margin: 1rem 0 .35rem; font-weight: 650; }
+    input { width: 100%; min-height: 2.75rem; padding: .65rem; border: 1px solid #64736a; border-radius: .4rem; font: inherit; }
+    button { min-height: 2.75rem; margin-top: 1rem; padding: .6rem 1rem; border: 0; border-radius: .45rem; color: white; background: #185b43; font: inherit; cursor: pointer; }
+    :focus-visible { outline: 3px solid #135dcc; outline-offset: 3px; }
+    #result { margin-top: 1rem; padding: .8rem; background: #eaf5ee; border-radius: .5rem; }
+    /* The live region stays in the accessibility tree while empty; a region that is unhidden and filled in one step is often not announced. */
+    #result:empty { padding: 0; margin: 0; background: none; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Request a workspace</h1>
+    <p>Enter a workspace name to test a simple successful flow.</p>
+    <form id="workspace-form">
+      <label for="workspace-name">Workspace name</label>
+      <input id="workspace-name" name="workspace" required minlength="2" autocomplete="off">
+      <button type="submit">Create workspace</button>
+    </form>
+    <p id="result" role="status"></p>
+  </main>
+  <script>
+    document.querySelector('#workspace-form').addEventListener('submit', event => {
+      event.preventDefault();
+      const input = document.querySelector('#workspace-name');
+      if (!input.reportValidity()) return;
+      const result = document.querySelector('#result');
+      result.textContent = `Workspace “${input.value.trim()}” is ready.`;
+    });
+  </script>
+</body>
+</html>

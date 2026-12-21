@@ -1,0 +1,173 @@
+{
+  "domain": "seo-technical",
+  "probes": [
+    {
+      "id": "noindex-in-root-layout",
+      "severity": "high",
+      "files": "(^|/)(app/layout|app/\\[[^/]+\\]/layout|pages/_document|pages/_app|src/app\\.html|index\\.html|nuxt\\.config|app\\.vue|[^/]*Layout\\.astro|BaseHead\\.astro|[^/]*head[^/]*)\\.(m?[jt]sx?|html|vue|astro)$",
+      "match": "robots\\s*:\\s*\\{\\s*index\\s*:\\s*false|robots\\s*:\\s*['\"]noindex|<meta\\s+name=[\"']robots[\"']\\s+content=[\"'][^\"']{0,20}noindex",
+      "flags": "i",
+      "unless": "process\\.env|import\\.meta\\.env|NODE_ENV|VERCEL_ENV|NETLIFY|isProd|isPreview|staging|useRuntimeConfig",
+      "message": "noindex is hard-coded in a root layout or shell: every page of the site is dropped from search once this ships to production.",
+      "fix": "Make it environment-driven (noindex only when not production) or send X-Robots-Tag: noindex from the staging host; add a CI check that production HTML has no noindex.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "app/layout.tsx",
+        "bad": "export const metadata: Metadata = { title: 'Shop', robots: { index: false, follow: false } };",
+        "good": "export const metadata: Metadata = { title: 'Shop', robots: process.env.VERCEL_ENV === 'production' ? undefined : { index: false, follow: false } };"
+      }
+    },
+    {
+      "id": "robots-disallow-everything",
+      "severity": "high",
+      "files": "(^|/)(public|static|assets|www|dist)?/?robots\\.txt$|(^|/)app/robots\\.(t|j)s$",
+      "match": "^User-agent:[ \\t]*\\*[ \\t]*\\r?\\n[ \\t]*Disallow:[ \\t]*/[ \\t]*$|userAgent\\s*:\\s*['\"]\\*['\"][^}]{0,80}disallow\\s*:\\s*['\"]/['\"]",
+      "flags": "i",
+      "unless": "process\\.env|NODE_ENV|VERCEL_ENV|isProd|staging",
+      "message": "robots rules disallow the whole site: if this file reaches production, crawlers stop fetching every page and rankings decay.",
+      "fix": "Disallow only private paths (/cart, /account, parameter patterns); keep staging out with auth or X-Robots-Tag: noindex instead of a shared robots.txt.",
+      "see": "rendering-and-crawl-control.md",
+      "examples": {
+        "path": "public/robots.txt",
+        "bad": "User-agent: *\nDisallow: /\n",
+        "good": "User-agent: *\nDisallow: /cart\nDisallow: /account\nSitemap: https://example.com/sitemap.xml\n"
+      }
+    },
+    {
+      "id": "canonical-from-host-header",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|vue|svelte|astro|php|py)$",
+      "when": "canonical|alternates|hreflang|og:url|sitemap",
+      "match": "headers\\.host\\b|\\.get\\(\\s*['\"](x-forwarded-host|host)['\"]\\s*\\)|HTTP_HOST|request\\.host\\b|req\\.hostname\\b|get_host\\(\\)",
+      "message": "Canonical/hreflang/sitemap URLs are built from the request Host header: a spoofed or proxy host poisons cached pages and splits the site into duplicates.",
+      "fix": "Build absolute SEO URLs from one configured base URL (SITE_URL / metadataBase / settings), never from Host or X-Forwarded-Host.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "app/products/[slug]/page.tsx",
+        "bad": "export async function generateMetadata({ params }) {\n  const host = (await headers()).get('host');\n  return { alternates: { canonical: `https://${host}/products/${(await params).slug}` } };\n}",
+        "good": "export async function generateMetadata({ params }) {\n  return { alternates: { canonical: `${process.env.SITE_URL}/products/${(await params).slug}` } };\n}"
+      }
+    },
+    {
+      "id": "jsonld-unescaped",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx|svelte|vue|astro)$",
+      "when": "ld\\+json",
+      "match": "__html\\s*:\\s*JSON\\.stringify\\([^)]{0,200}\\)\\s*\\}|\\{@html\\s*[^}]{0,120}JSON\\.stringify\\(|set:html=\\{\\s*JSON\\.stringify\\(",
+      "unless": "\\.replace\\(\\s*/<|\\\\u003c|serialize-javascript|safeJsonLd|jsonLdScriptProps|devalue",
+      "message": "JSON-LD is injected as raw HTML without escaping '<': a product name or review containing </script> breaks out of the tag and becomes stored XSS.",
+      "fix": "Serialize with JSON.stringify(data).replace(/</g, '\\\\u003c') (or a vetted helper) before injecting into the script tag.",
+      "see": "structured-data-and-ai-search.md",
+      "examples": {
+        "path": "src/components/ProductJsonLd.tsx",
+        "bad": "<script type=\"application/ld+json\" dangerouslySetInnerHTML={{ __html: JSON.stringify(ld) }} />",
+        "good": "<script type=\"application/ld+json\" dangerouslySetInnerHTML={{ __html: JSON.stringify(ld).replace(/</g, '\\u003c') }} />"
+      }
+    },
+    {
+      "id": "robots-or-canonical-changed-in-js",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|vue|svelte)$",
+      "match": "querySelector\\(\\s*['\"`]meta\\[name=[\"']?robots[\"']?\\][^\\n]{0,120}(\\.remove\\(|setAttribute\\(\\s*['\"]content['\"])|querySelector\\(\\s*['\"`]link\\[rel=[\"']?canonical[\"']?\\][^\\n]{0,120}(\\.href\\s*=|setAttribute\\(\\s*['\"]href['\"])",
+      "message": "Robots meta or canonical changed by client JS: Google may skip rendering a noindex page, and a JS canonical unlike the HTML one is a conflict.",
+      "fix": "Emit the final robots directive and canonical in the server HTML (framework metadata API / head on the server); never rely on JS to remove noindex.",
+      "see": "rendering-and-crawl-control.md",
+      "examples": {
+        "path": "src/seo.ts",
+        "bad": "useEffect(() => { document.querySelector('meta[name=\"robots\"]')?.remove(); }, []);",
+        "good": "export const metadata = { robots: { index: true, follow: true } };"
+      }
+    },
+    {
+      "id": "sitemap-lastmod-now",
+      "severity": "medium",
+      "files": "sitemap[^/]*\\.(m?[jt]s|py|php|rb)$|next-sitemap\\.config\\.[cm]?js$",
+      "match": "(?:lastModified|lastmod|last_modified)\\s*[:=]\\s*(?:new Date\\(\\s*\\)|Date\\.now\\(\\)|datetime\\.(?:now|utcnow)\\(|timezone\\.now\\(|date\\(\\s*['\"]c['\"]\\s*\\)|Time\\.now)|def\\s+lastmod\\([^)]*\\)\\s*:\\s*\\n\\s*return\\s+(?:timezone\\.now|datetime\\.(?:now|utcnow))\\(|^(?:module\\.exports\\s*=|export\\s+default\\b)(?=[\\s\\S]{0,2000}\\b(?:generateRobotsTxt|sitemapSize|generateIndexSitemap)\\b)",
+      "message": "Sitemap lastmod = now on every build (incl. next-sitemap default autoLastmod): Google learns lastmod is unreliable and stops using it to find changes.",
+      "fix": "Use the content timestamp (updatedAt of the row or file), omit lastmod when unknown, and set autoLastmod: false in next-sitemap with lastmod from transform().",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "app/sitemap.ts",
+        "bad": "return posts.map((p) => ({ url: `${SITE}/blog/${p.slug}`, lastModified: new Date() }));",
+        "good": "return posts.map((p) => ({ url: `${SITE}/blog/${p.slug}`, lastModified: p.contentUpdatedAt }));"
+      },
+      "unless": "autoLastmod\\s*:\\s*false"
+    },
+    {
+      "id": "hreflang-invalid-code",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|vue|svelte|astro|html|xml|php|py)$",
+      "when": "hreflang|alternates|languages",
+      "match": "hreflang\\s*=\\s*[\"']([a-z]{2}-(uk|eu|un)|[a-z]{2}_[a-z]{2}|es-419|[a-z]{3}-[a-z]{2}|(dz|uk|us|ma|tn))[\"']|['\"]([a-z]{2}-(uk|eu)|[a-z]{2}_[a-z]{2}|es-419)['\"]\\s*:\\s*[`'\"]",
+      "flags": "i",
+      "message": "Invalid hreflang code (region-only, underscore, UK/EU, es-419): Google ignores the annotation and serves the wrong language version.",
+      "fix": "Use ISO 639-1 language plus optional ISO 3166-1 alpha-2 region with a hyphen: ar, ar-DZ, fr-DZ, en-GB; x-default for the fallback.",
+      "see": "migrations-and-international.md",
+      "examples": {
+        "path": "src/i18n/alternates.ts",
+        "bad": "export const languages = { 'fr_DZ': `${SITE}/fr`, 'en-UK': `${SITE}/en` };",
+        "good": "export const languages = { 'fr-DZ': `${SITE}/fr`, 'en-GB': `${SITE}/en`, 'x-default': `${SITE}/fr` };"
+      }
+    },
+    {
+      "id": "not-found-page-with-200",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s|py|php|rb)$",
+      "match": "res\\.render\\(\\s*['\"][\\w/-]*(404|not-?found)['\"]|render\\(\\s*request\\s*,\\s*['\"][\\w/-]*404\\.html['\"]\\s*(,\\s*\\{[^}]{0,200}\\})?\\s*\\)",
+      "flags": "i",
+      "unless": "status\\(\\s*404|status=404|sendStatus\\(\\s*404|statusCode\\s*=\\s*404|HttpResponseNotFound",
+      "message": "The not-found page is rendered with status 200: search engines report soft 404s and keep crawling and indexing dead URLs.",
+      "fix": "Send a real 404 (res.status(404).render(...), render(..., status=404), notFound()) or 410 for content removed for good.",
+      "see": "rendering-and-crawl-control.md",
+      "examples": {
+        "path": "src/routes/products.ts",
+        "bad": "if (!product) return res.render('404', { path: req.path });",
+        "good": "if (!product) return res.status(404).render('404', { path: req.path });"
+      }
+    },
+    {
+      "id": "nav-on-non-link-element",
+      "severity": "low",
+      "files": "\\.(m?[jt]sx)$",
+      "match": "<(div|span|li|tr|td|article)\\b[^>]{0,200}onClick=\\{\\s*\\(\\)\\s*=>\\s*(router\\.push|navigate)\\(\\s*[`'\"]/",
+      "message": "Navigation is wired to a div/span click: crawlers discover pages only from <a href>, so the target can be orphaned, and keyboard users cannot reach it.",
+      "fix": "Render a real link (<Link href=\"/x\"> / <a href>) and style it; keep router.push for navigation after actions.",
+      "see": "rendering-and-crawl-control.md",
+      "examples": {
+        "path": "src/components/ProductCard.tsx",
+        "bad": "<div className=\"card\" onClick={() => router.push(`/products/${p.slug}`)}>{p.name}</div>",
+        "good": "<Link className=\"card\" href={`/products/${p.slug}`}>{p.name}</Link>"
+      }
+    },
+    {
+      "id": "meta-refresh-redirect",
+      "severity": "low",
+      "files": "\\.(html?|m?[jt]sx?|vue|svelte|astro|php|erb|njk|hbs)$",
+      "match": "^(?![ \\t]*(?:\\*|/\\*|//|#|<!--))[^\\n]{0,200}?<meta\\s+http-equiv=[\"']refresh[\"']\\s+content=[\"']\\s*\\d+\\s*;\\s*url=",
+      "flags": "i",
+      "message": "Meta refresh is used as a redirect: it is slower, weaker as a move signal than a server 301/308, and confuses users with Back.",
+      "fix": "Redirect on the server or CDN with 301/308 (Next redirects(), nginx return 301, framework redirect helpers).",
+      "see": "migrations-and-international.md",
+      "examples": {
+        "path": "public/old-page.html",
+        "bad": "<meta http-equiv=\"refresh\" content=\"0; url=https://example.com/new-page\">",
+        "good": "<link rel=\"canonical\" href=\"https://example.com/new-page\">"
+      }
+    },
+    {
+      "id": "x-robots-noindex-sitewide",
+      "severity": "high",
+      "files": "(^|/)(next\\.config\\.[cm]?[jt]s|vercel\\.json|netlify\\.toml|_headers|firebase\\.json|staticwebapp\\.config\\.json)$",
+      "match": "(?:source|for)\\s*[\"']?\\s*[:=]\\s*[\"']/(?:\\(\\.\\*\\)|:path\\*|\\*\\*?)[\"'][\\s\\S]{0,400}?X-Robots-Tag[\"']?[\\s\\S]{0,60}?noindex|^/\\*[ \\t]*\\r?(?:(?!\\n\\S)[\\s\\S]){0,600}?\\n[ \\t]+X-Robots-Tag:[ \\t]*[^\\n]{0,20}noindex",
+      "unless": "process\\.env|VERCEL_ENV|NODE_ENV|CONTEXT|isProd|staging|preview",
+      "message": "X-Robots-Tag noindex applied to every path in deploy config: once this reaches production the whole site drops out of search.",
+      "fix": "Send the header only for preview/staging (condition on VERCEL_ENV/CONTEXT or a separate config), and check production with curl -sI after each deploy.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "vercel.json",
+        "bad": "{\n  \"headers\": [\n    { \"source\": \"/(.*)\", \"headers\": [ { \"key\": \"X-Robots-Tag\", \"value\": \"noindex, nofollow\" } ] }\n  ]\n}",
+        "good": "{\n  \"headers\": [\n    { \"source\": \"/api/(.*)\", \"headers\": [ { \"key\": \"X-Robots-Tag\", \"value\": \"noindex\" } ] }\n  ]\n}"
+      }
+    }
+  ]
+}

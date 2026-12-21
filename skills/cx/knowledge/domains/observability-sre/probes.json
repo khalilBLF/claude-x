@@ -1,0 +1,177 @@
+{
+  "domain": "observability-sre",
+  "probes": [
+    {
+      "id": "prom-label-unbounded",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s|py|go)$",
+      "match": "labelNames\\s*:\\s*\\[[^\\]]{0,200}['\"](user_?id|userId|email|session_?id|sessionId|request_?id|requestId|trace_?id|traceId|url|full_?path|ip|ip_address|token)['\"]|(Counter|Histogram|Gauge|Summary)\\(\\s*['\"][^'\"\\n]+['\"]\\s*,\\s*['\"][^'\"\\n]*['\"]\\s*,\\s*(labelnames\\s*=\\s*)?[\\[(][^\\])]{0,200}['\"](user_?id|userId|email|session_?id|sessionId|request_?id|requestId|trace_?id|traceId|url|full_?path|ip|ip_address|token)['\"]|\\[\\]string\\{[^}]{0,200}\"(user_?id|userId|email|session_?id|sessionId|request_?id|requestId|trace_?id|traceId|url|full_?path|ip|ip_address|token)\"",
+      "message": "Metric label takes unbounded values (user, session, request id, URL, IP): one series per value explodes memory, queries and the bill.",
+      "fix": "Label only bounded values (method, route template, status class, region); put ids in span attributes or logs, or use exemplars.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/metrics.ts",
+        "bad": "export const reqs = new client.Counter({ name: 'http_requests_total', help: 'requests', labelNames: ['method', 'route', 'user_id'] });",
+        "good": "export const reqs = new client.Counter({ name: 'http_requests_total', help: 'requests', labelNames: ['method', 'route', 'status_class'] });"
+      }
+    },
+    {
+      "id": "otel-metric-unbounded-attr",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s|py)$",
+      "when": "getMeter|get_meter|metrics\\.getMeter|createCounter|create_counter|createHistogram|create_histogram",
+      "match": "\\.(add|record)\\(\\s*[^,()\\n]{1,40},\\s*\\{[^}]{0,200}['\"]?(user[._]?id|userId|enduser\\.id|email|session[._]?id|sessionId|request[._]?id|url\\.full|http\\.url|client\\.address)['\"]?\\s*:",
+      "message": "OTel metric recorded with a per-user or per-request attribute: every value becomes a new time series and cardinality explodes.",
+      "fix": "Keep metric attributes bounded (route template, method, status class); move the id to the active span or a log record.",
+      "see": "opentelemetry.md",
+      "examples": {
+        "path": "src/orders/metrics.ts",
+        "bad": "const meter = metrics.getMeter('orders');\nconst placed = meter.createCounter('orders.placed');\nplaced.add(1, { 'user.id': user.id, plan });",
+        "good": "const meter = metrics.getMeter('orders');\nconst placed = meter.createCounter('orders.placed');\nplaced.add(1, { plan });\ntrace.getActiveSpan()?.setAttribute('enduser.id', user.id);"
+      }
+    },
+    {
+      "id": "dynamic-span-name",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|py)$",
+      "match": "(startSpan|startActiveSpan)\\(\\s*(?:\\x60[^\\x60\\n]{0,120}\\$\\{\\s*(?:[\\w.]{0,40}(?:[iI]d|ID|[uU]rl|URL|[pP]ath|[uU]ser\\w{0,10}|[eE]mail|[qQ]uery|[sS]ql|SQL|[kK]ey|[tT]oken)|user_?id|url|path|email|query|sql)\\s*\\}|['\"][^'\"\\n]{0,80}['\"]\\s*\\+\\s*(?:[\\w.]{0,40}(?:[iI]d|ID|[uU]rl|URL|[pP]ath|[uU]ser\\w{0,10}|[eE]mail|[qQ]uery|[sS]ql|SQL|[kK]ey|[tT]oken)|user_?id|url|path|email|query|sql)\\b)|start_(?:as_current_)?span\\(\\s*(?:f['\"][^'\"\\n]{0,80}\\{\\s*(?:[\\w.]{0,40}(?:[iI]d|ID|[uU]rl|URL|[pP]ath|[uU]ser\\w{0,10}|[eE]mail|[qQ]uery|[sS]ql|SQL|[kK]ey|[tT]oken)|user_?id|url|path|email|query|sql)\\s*[}!:]|['\"][^'\"\\n]{0,80}['\"]\\s*(?:\\+|%)\\s*\\(?\\s*(?:[\\w.]{0,40}(?:[iI]d|ID|[uU]rl|URL|[pP]ath|[uU]ser\\w{0,10}|[eE]mail|[qQ]uery|[sS]ql|SQL|[kK]ey|[tT]oken)|user_?id|url|path|email|query|sql)\\b|['\"][^'\"\\n]{0,80}\\{\\}['\"]\\.format\\(\\s*(?:[\\w.]{0,40}(?:[iI]d|ID|[uU]rl|URL|[pP]ath|[uU]ser\\w{0,10}|[eE]mail|[qQ]uery|[sS]ql|SQL|[kK]ey|[tT]oken)|user_?id|url|path|email|query|sql)\\b)",
+      "message": "Span name built from runtime values: every id becomes its own operation, breaking grouping, latency percentiles and sampling rules.",
+      "fix": "Use a low-cardinality name (route template or \"orders.charge\") and put the variable part in a span attribute.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/billing.ts",
+        "bad": "return tracer.startActiveSpan(`charge ${order.id}`, async (span) => { await charge(order); span.end(); });",
+        "good": "return tracer.startActiveSpan('billing.charge', { attributes: { 'order.id': order.id } }, async (span) => { await charge(order); span.end(); });"
+      }
+    },
+    {
+      "id": "otel-imported-after-app",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s)$",
+      "match": "^import\\s[^\\n]{0,200}\\bfrom\\s+['\"](express|fastify|koa|@nestjs/core|@hapi/hapi|pg|mongodb|mongoose|ioredis|redis)['\"][\\s\\S]{0,3000}?^import\\s+['\"]\\.{1,2}/[\\w./-]{0,60}(instrumentation|tracing|otel|telemetry)[\\w.-]{0,20}['\"]",
+      "message": "Telemetry bootstrap is imported after the frameworks it must patch: auto-instrumentation silently produces no HTTP/DB spans.",
+      "fix": "Load the SDK before the app: node --import ./instrumentation.mjs server.js (or make it the first import of the entry file).",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/server.ts",
+        "bad": "import express from 'express';\nimport { Pool } from 'pg';\nimport './instrumentation';\nconst app = express();",
+        "good": "import './instrumentation';\nimport express from 'express';\nimport { Pool } from 'pg';\nconst app = express();"
+      }
+    },
+    {
+      "id": "quantile-without-le",
+      "severity": "medium",
+      "files": "\\.(ya?ml|json|promql|jsonnet|libsonnet|rules)$",
+      "match": "histogram_quantile\\(\\s*[\\d.]+\\s*,\\s*(?:(?:sum|max|avg)\\s*by\\s*\\((?![^)]{0,200}\\ble\\b)[^)]{0,200}\\)\\s*\\(\\s*(?:rate|irate|increase)\\(\\s*[\\w:]+_bucket\\b|(?:sum|max|avg)\\s*\\(\\s*(?:rate|irate|increase)\\(\\s*[\\w:]+_bucket\\b(?![^\\n]{0,400}?\\]\\s*\\)\\s*\\)\\s*(?:by\\s*\\([^)]{0,200}\\ble\\b|without\\s*\\((?![^)]{0,200}\\ble\\b))))",
+      "message": "histogram_quantile over classic buckets aggregated without le: the bucket label is dropped, so the percentile is wrong or empty.",
+      "fix": "Keep le in the grouping: histogram_quantile(0.95, sum by (le, route) (rate(x_bucket[5m]))), or use native histograms.",
+      "see": "promql-and-queries.md",
+      "examples": {
+        "path": "monitoring/rules/latency.yaml",
+        "bad": "expr: histogram_quantile(0.95, sum by (route) (rate(http_request_duration_seconds_bucket[5m])))",
+        "good": "expr: histogram_quantile(0.95, sum by (le, route) (rate(http_request_duration_seconds_bucket[5m])))"
+      }
+    },
+    {
+      "id": "aggregate-before-rate",
+      "severity": "medium",
+      "files": "\\.(ya?ml|json|promql|jsonnet|libsonnet|rules)$",
+      "match": "\\b(rate|irate|increase)\\(\\s*(sum|avg|max|min|count)\\s*(by|without|\\()",
+      "message": "Counters aggregated before rate(): counter resets of one series become huge negative/positive jumps in the total.",
+      "fix": "Apply rate()/increase() per series first, then aggregate: sum by (job) (rate(x_total[5m])).",
+      "see": "promql-and-queries.md",
+      "examples": {
+        "path": "dashboards/api.json",
+        "bad": "\"expr\": \"rate(sum(http_requests_total)[5m:])\"",
+        "good": "\"expr\": \"sum(rate(http_requests_total[5m]))\""
+      }
+    },
+    {
+      "id": "averaged-summary-quantile",
+      "severity": "medium",
+      "files": "\\.(ya?ml|json|promql|jsonnet|libsonnet|rules)$",
+      "match": "\\b(avg|sum)\\s*(by\\s*\\([^)]{0,200}\\)\\s*)?\\(\\s*[\\w:]+\\{[^}]{0,200}quantile\\s*=",
+      "message": "Precomputed summary quantiles are averaged across instances: the result is not a percentile of anything and hides tail latency.",
+      "fix": "Switch to a histogram (native or classic) and aggregate buckets before histogram_quantile; show per-instance summaries unaggregated.",
+      "see": "promql-and-queries.md",
+      "examples": {
+        "path": "monitoring/dashboards/latency.json",
+        "bad": "\"expr\": \"avg(http_request_duration_seconds{quantile=\\\"0.95\\\"})\"",
+        "good": "\"expr\": \"histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket[5m])))\""
+      }
+    },
+    {
+      "id": "alert-without-runbook",
+      "severity": "low",
+      "files": "(rules?|alerts?|alerting)[^/]{0,40}\\.ya?ml$|/(rules|alerts)/[^/]+\\.ya?ml$",
+      "match": "^\\s*-\\s+alert:\\s*\\S+(?![\\s\\S]{0,700}?runbook)",
+      "message": "Alert rule has no runbook link: the person paged at 3 a.m. must guess what it means and what to do first.",
+      "fix": "Add annotations.runbook_url (and a dashboard link) pointing to steps that were walked through once; delete alerts nobody acts on.",
+      "see": "slo-alerting-incidents.md",
+      "examples": {
+        "path": "monitoring/rules/api-alerts.yaml",
+        "bad": "groups:\n- name: api\n  rules:\n  - alert: ApiErrorBudgetBurn\n    expr: job:slo_errors:ratio_rate1h > (14.4 * 0.001)\n    for: 2m\n    labels: { severity: page }",
+        "good": "groups:\n- name: api\n  rules:\n  - alert: ApiErrorBudgetBurn\n    expr: job:slo_errors:ratio_rate1h > (14.4 * 0.001)\n    for: 2m\n    labels: { severity: page }\n    annotations:\n      runbook_url: https://runbooks.example.com/api-burn"
+      }
+    },
+    {
+      "id": "log-all-request-headers",
+      "severity": "high",
+      "files": "\\.(m?[jt]s|py)$",
+      "match": "\\b(log(ger)?|console|logging)\\.(info|debug|log|warn|warning|error)\\(([^;\\n]{0,200}[,{:]\\s*|\\s*)(req|request)\\.headers\\b(?!\\s*(\\[|\\.get\\(|\\.\\w))",
+      "message": "All request headers are logged: Authorization, cookies and API keys end up in log storage readable by many people and vendors.",
+      "fix": "Log an allowlist (user-agent, content-type, request id) or redact authorization/cookie/x-api-key in the logger config and the Collector.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "src/middleware/log.ts",
+        "bad": "app.use((req, res, next) => { logger.info({ path: req.path, headers: req.headers }, 'request'); next(); });",
+        "good": "app.use((req, res, next) => { logger.info({ path: req.path, ua: req.headers['user-agent'] }, 'request'); next(); });"
+      }
+    },
+    {
+      "id": "otel-simple-span-processor-export",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s|py)$",
+      "match": "\\bSimpleSpanProcessor\\(\\s*(new\\s+)?OTLP\\w{0,40}Exporter",
+      "message": "SimpleSpanProcessor sends each span to the OTLP exporter as it ends: one network call per span (blocking in Python), extra latency and lost spans under load.",
+      "fix": "Use BatchSpanProcessor (NodeSDK does with traceExporter) with a bounded queue and export timeout; keep SimpleSpanProcessor for ConsoleSpanExporter in local debugging.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/tracing.ts",
+        "bad": "const provider = new NodeTracerProvider({ spanProcessors: [new SimpleSpanProcessor(new OTLPTraceExporter())] });",
+        "good": "const provider = new NodeTracerProvider({ spanProcessors: [new BatchSpanProcessor(new OTLPTraceExporter())] });"
+      }
+    },
+    {
+      "id": "sentry-traces-sample-rate-full",
+      "severity": "low",
+      "files": "\\.(m?[jt]sx?|py)$",
+      "match": "\\b(tracesSampleRate\\s*:|traces_sample_rate\\s*=)\\s*1(\\.0{1,3})?\\s*[,})\\n]",
+      "unless": "tracesSampler|traces_sampler",
+      "message": "Sentry traces 100% of transactions: at production traffic this burns quota and adds overhead to every request.",
+      "fix": "Read the rate per environment (low in production) or use tracesSampler/traces_sampler to keep full sampling only for key routes.",
+      "see": "opentelemetry.md",
+      "examples": {
+        "path": "sentry.server.config.ts",
+        "bad": "Sentry.init({ dsn: process.env.SENTRY_DSN, tracesSampleRate: 1.0 });",
+        "good": "Sentry.init({ dsn: process.env.SENTRY_DSN, tracesSampleRate: Number(process.env.SENTRY_TRACES_RATE ?? 0.1) });"
+      }
+    },
+    {
+      "id": "otel-sdk-no-shutdown",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s)$",
+      "match": "\\bnew\\s+NodeSDK\\(",
+      "when": "\\.start\\(\\)",
+      "unless": "\\.shutdown\\(|\\breturn\\s+\\w{0,20}[sS]dk\\b|export\\s+(?:default\\s+)?\\w{0,20}[sS]dk\\b",
+      "message": "NodeSDK is started but never shut down: batched spans and metrics from the last seconds before each deploy or scale-down are lost.",
+      "fix": "process.on('SIGTERM', () => sdk.shutdown().finally(() => process.exit(0))); keep the platform grace period above the export timeout.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/instrumentation.mjs",
+        "bad": "const sdk = new NodeSDK({ traceExporter: new OTLPTraceExporter() });\nsdk.start();",
+        "good": "const sdk = new NodeSDK({ traceExporter: new OTLPTraceExporter() });\nsdk.start();\nprocess.on('SIGTERM', () => sdk.shutdown().finally(() => process.exit(0)));"
+      }
+    }
+  ]
+}

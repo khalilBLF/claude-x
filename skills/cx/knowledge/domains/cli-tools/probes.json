@@ -1,0 +1,159 @@
+{
+  "domain": "cli-tools",
+  "probes": [
+    {
+      "id": "node-exit-after-write",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s|cjs)$",
+      "when": "#!/usr/bin/env node|commander|yargs|citty|parseArgs|process\\.argv",
+      "match": "(console\\.(log|info|table|dir)|process\\.stdout\\.write)\\([^\\n]{0,200}\\);?[ \\t]*\\n[ \\t]*process\\.exit\\(",
+      "message": "process.exit() right after writing to stdout: stdout to a pipe is asynchronous on POSIX, so `tool | jq` can get truncated output.",
+      "fix": "Set process.exitCode = n and return from main; let Node exit when the streams have flushed.",
+      "see": "terminal-and-process-io.md",
+      "examples": {
+        "path": "bin/tool.js",
+        "bad": "#!/usr/bin/env node\nconsole.log(JSON.stringify(result));\nprocess.exit(0);",
+        "good": "#!/usr/bin/env node\nconsole.log(JSON.stringify(result));\nprocess.exitCode = 0;"
+      }
+    },
+    {
+      "id": "node-catch-exits-zero",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s|cjs)$",
+      "when": "#!/usr/bin/env node|commander|yargs|citty|parseArgs",
+      "match": "catch\\s*\\(\\s*\\w+\\s*\\)\\s*\\{\\s*console\\.error\\([^;\\n]{0,200}\\);?\\s*\\}",
+      "unless": "exitCode|process\\.exit\\(|throw\\s",
+      "message": "Error is printed and swallowed: the CLI exits 0, so CI, scripts and && chains treat the failure as success.",
+      "fix": "After reporting, set process.exitCode = 1 (or a documented code) or rethrow to a central handler that maps errors to exit codes.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/cli.ts",
+        "bad": "#!/usr/bin/env node\ntry {\n  await sync(src);\n} catch (err) {\n  console.error(err.message);\n}",
+        "good": "#!/usr/bin/env node\ntry {\n  await sync(src);\n} catch (err) {\n  console.error(err.message);\n  process.exitCode = 1;\n}"
+      }
+    },
+    {
+      "id": "secret-as-flag-value",
+      "severity": "medium",
+      "files": "\\.(py|m?[jt]s|go|rs)$",
+      "flags": "i",
+      "match": "add_argument\\(\\s*['\"]--(password|passwd|token|api[-_]?key|secret|access[-_]?key)['\"]|(?<!click)\\.option\\(\\s*['\"](-\\w,\\s*)?--(password|token|api-key|secret)(?![-\\w])|@click\\.option\\(\\s*['\"]--(password|token|api-key|secret)['\"](?![^)]{0,200}hide_input)|StringVar\\w*\\([^)]{0,80}\"(password|token|api-key|secret)\"|long\\s*=\\s*\"(password|token|api-key|secret)\"",
+      "message": "Secret accepted as a flag value: it lands in shell history, ps output and CI logs for every user on the machine.",
+      "fix": "Read secrets from an env var, --token-file, stdin (--token-stdin) or the OS keychain; keep any flag only as a deprecated fallback.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "tool/cli.py",
+        "bad": "parser.add_argument(\"--token\", help=\"API token\")",
+        "good": "parser.add_argument(\"--token-file\", type=Path, help=\"file holding the API token (or set TOOL_TOKEN)\")"
+      }
+    },
+    {
+      "id": "raw-ansi-without-tty-check",
+      "severity": "low",
+      "files": "\\.(py|m?[jt]s|go|rs)$",
+      "when": "#!/usr/bin/env|argparse|click|typer|commander|yargs|parseArgs|cobra|clap",
+      "match": "(\\\\x1b|\\\\033|\\\\u001b|\\\\e|\\\\u\\{1b\\})\\[[0-9;]{0,12}m",
+      "unless": "isatty|isTTY|NO_COLOR|supports-color|colorama|chalk|picocolors|kleur|termcolor|rich|IsTerminal|is_terminal|anstream|owo_colors|lipgloss|fatih/color|colorize|[uU]seColor|ColorEnabled|color_enabled|use_color|enable_color",
+      "message": "Hard-coded color escape codes with no TTY/NO_COLOR check: files, CI logs and --json consumers receive garbage bytes.",
+      "fix": "Emit color only when the target stream is a TTY, NO_COLOR is unset and TERM != dumb, or use a color library that checks this; add --no-color.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "tool/out.py",
+        "bad": "import argparse\nRED = \"\\x1b[31m\"\nprint(f\"{RED}error\\x1b[0m\", file=sys.stderr)",
+        "good": "import argparse, os, sys\nuse = sys.stderr.isatty() and not os.environ.get(\"NO_COLOR\")\nRED = \"\\x1b[31m\" if use else \"\""
+      }
+    },
+    {
+      "id": "prompt-without-tty-check",
+      "severity": "medium",
+      "files": "\\.(py|m?[jt]s)$",
+      "when": "argparse|click|typer|commander|yargs|parseArgs|#!/usr/bin/env",
+      "match": "^\\s*\\w+\\s*=\\s*input\\(|\\binquirer\\.prompt\\(|\\bawait\\s+prompts\\(|\\brl\\.question\\(|\\bawait\\s+(confirm|input|select)\\(\\s*\\{",
+      "unless": "isatty|isTTY|no[-_]input|noInput|--yes|assume_yes|\\bCI\\b",
+      "message": "Interactive prompt with no TTY check: in CI, cron or a pipe the tool blocks forever waiting on stdin.",
+      "fix": "If stdin is not a TTY (or --no-input / CI is set), fail fast naming the flag that supplies the value; every prompted value needs a flag.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "tool/init.py",
+        "bad": "import argparse\nname = input(\"Project name: \")",
+        "good": "import argparse, sys\nif not sys.stdin.isatty():\n    sys.exit(\"error: pass --name when not running in a terminal\")\nname = input(\"Project name: \")"
+      }
+    },
+    {
+      "id": "go-log-fatal-in-library",
+      "severity": "low",
+      "files": "^(?!.*(_mock|mock_[^/]*|_fake)\\.go$).*\\.go$",
+      "when": "(^|\\n)package\\s+(?!main\\b)\\w+",
+      "match": "\\blog\\.Fatal(f|ln)?\\(",
+      "message": "Library package exits the process: callers cannot handle the error, deferred cleanups are skipped and tests die.",
+      "fix": "Return an error and let main decide the exit code (map error types to codes in one place).",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "internal/config/load.go",
+        "bad": "package config\nfunc Load(p string) *Config {\n\tb, err := os.ReadFile(p)\n\tif err != nil {\n\t\tlog.Fatalf(\"read %s: %v\", p, err)\n\t}\n\treturn parse(b)\n}",
+        "good": "package config\nfunc Load(p string) (*Config, error) {\n\tb, err := os.ReadFile(p)\n\tif err != nil {\n\t\treturn nil, fmt.Errorf(\"read %s: %w\", p, err)\n\t}\n\treturn parse(b), nil\n}"
+      }
+    },
+    {
+      "id": "node-spawn-cmd-windows",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s|cjs)$",
+      "match": "\\bspawn(Sync)?\\(\\s*['\"`](npm|npx|pnpm|yarn|tsc|eslint|prettier)(\\.cmd)?['\"`](?![^)]{0,300}shell\\s*:)",
+      "unless": "process\\.platform\\s*===?\\s*['\"]win32['\"]|cross-spawn|execa",
+      "message": "Spawning npm/npx-style tools by name: on Windows they are .cmd shims, which Node refuses to spawn without a shell (EINVAL since CVE-2024-27980).",
+      "fix": "Run the package's JS entry with process.execPath, use cross-spawn/execa, or pass shell: true on win32 with sanitized arguments only.",
+      "see": "terminal-and-process-io.md",
+      "examples": {
+        "path": "scripts/build.mjs",
+        "bad": "import { spawnSync } from 'node:child_process';\nspawnSync('npx', ['tsc', '-p', '.'], { stdio: 'inherit' });",
+        "good": "import { spawnSync } from 'node:child_process';\nimport { createRequire } from 'node:module';\nconst tsc = createRequire(import.meta.url).resolve('typescript/bin/tsc');\nspawnSync(process.execPath, [tsc, '-p', '.'], { stdio: 'inherit' });"
+      }
+    },
+    {
+      "id": "go-exit-after-defer",
+      "severity": "low",
+      "files": "\\.go$",
+      "when": "(^|\\n)package\\s+main\\b",
+      "match": "^[ \\t]+defer\\b[^\\n]{0,200}\\n(?:[ \\t][^\\n]{0,200}\\n|\\n){0,40}?[ \\t]+(os\\.Exit|log\\.Fatal(f|ln)?)\\(",
+      "message": "os.Exit/log.Fatal after a defer in the same function: deferred cleanup (flush, temp-file removal, unlock, span export) silently never runs.",
+      "fix": "Move the body into run() error (or int) and keep main to os.Exit(run()); return errors instead of exiting below a defer.",
+      "see": "terminal-and-process-io.md",
+      "examples": {
+        "path": "cmd/tool/main.go",
+        "bad": "package main\n\nfunc main() {\n\tw := bufio.NewWriter(os.Stdout)\n\tdefer w.Flush()\n\tif err := export(w); err != nil {\n\t\tfmt.Fprintln(os.Stderr, err)\n\t\tos.Exit(1)\n\t}\n}",
+        "good": "package main\n\nfunc main() { os.Exit(run()) }\n\nfunc run() int {\n\tw := bufio.NewWriter(os.Stdout)\n\tdefer w.Flush()\n\tif err := export(w); err != nil {\n\t\tfmt.Fprintln(os.Stderr, err)\n\t\treturn 1\n\t}\n\treturn 0\n}"
+      }
+    },
+    {
+      "id": "commander-sync-parse-async-action",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s|cjs)$",
+      "when": "\\.action\\(\\s*async\\b",
+      "match": "\\b(program|cli|cmd)\\.parse\\(\\s*(process\\.argv\\s*)?\\)",
+      "unless": "parseAsync",
+      "message": "Async action handlers with program.parse(): parse returns before the action finishes, so rejections escape the error handler and exit codes are wrong.",
+      "fix": "Use await program.parseAsync(process.argv) (top-level await or an async main) whenever any action handler is async.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "bin/tool.mjs",
+        "bad": "#!/usr/bin/env node\nimport { Command } from 'commander';\nconst program = new Command('tool');\nprogram.command('sync <src>').action(async (src) => { await sync(src); });\nprogram.parse();",
+        "good": "#!/usr/bin/env node\nimport { Command } from 'commander';\nconst program = new Command('tool');\nprogram.command('sync <src>').action(async (src) => { await sync(src); });\nawait program.parseAsync();"
+      }
+    },
+    {
+      "id": "error-message-on-stdout",
+      "severity": "medium",
+      "files": "\\.(py|m?[jt]s|cjs|go)$",
+      "when": "argparse|import click|import typer|from typer|commander|yargs|parseArgs|citty|spf13/cobra|urfave/cli|flag\\.Parse\\(",
+      "match": "\\bprint\\(\\s*f?[\"'](Error|ERROR|error|Warning|WARNING|warning)\\b(?![^\\n]{0,200}\\bfile\\s*=)[^\\n]{0,200}\\)[ \\t]*$|\\bconsole\\.log\\(\\s*(\\w+\\.(red|yellow)\\()?[\"'`](Error|ERROR|error|Warning|warning)\\b|\\bfmt\\.Print(f|ln)?\\(\\s*\"(Error|ERROR|error|Warning|warning)\\b",
+      "message": "Error or warning printed to stdout: it corrupts `tool --json | jq` and `> out.txt`, and wrappers that read stderr never see it.",
+      "fix": "Send it to stderr: print(..., file=sys.stderr) / typer.echo(err=True), console.error, fmt.Fprintln(os.Stderr, ...); then exit non-zero.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/tool/cli.py",
+        "bad": "import argparse\ndef main():\n    if not cfg:\n        print(f\"Error: config {path} not found\")\n        return 1",
+        "good": "import argparse, sys\ndef main():\n    if not cfg:\n        print(f\"Error: config {path} not found\", file=sys.stderr)\n        return 1"
+      }
+    }
+  ]
+}

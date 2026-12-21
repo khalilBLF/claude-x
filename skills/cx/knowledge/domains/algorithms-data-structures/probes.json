@@ -1,0 +1,176 @@
+{
+  "domain": "algorithms-data-structures",
+  "probes": [
+    {
+      "id": "js-numeric-sort-default",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|vue|svelte)$",
+      "match": "\\b\\w*(nums|numbers|scores|ages|prices|amounts|counts|ids|values|sizes|lengths|totals|ranks|years)\\b(\\.slice\\(\\))?\\.(sort|toSorted)\\(\\s*\\)",
+      "flags": "i",
+      "message": "Numeric array sorted without a comparator: JavaScript compares as strings, so [10, 9, 1] becomes [1, 10, 9].",
+      "fix": "Pass a numeric comparator: .sort((a, b) => a - b) (or b - a for descending); for BigInt use (a, b) => (a < b ? -1 : a > b ? 1 : 0).",
+      "see": "MODULE.md#failure-catalog",
+      "examples": {
+        "path": "src/stats.ts",
+        "bad": "const median = scores.sort()[Math.floor(scores.length / 2)];",
+        "good": "const median = [...scores].sort((a, b) => a - b)[Math.floor(scores.length / 2)];"
+      }
+    },
+    {
+      "id": "js-boolean-comparator",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|vue|svelte)$",
+      "match": "\\.(sort|toSorted)\\(\\s*\\(?\\s*(\\w+)\\s*,\\s*(\\w+)\\s*\\)?\\s*=>\\s*[\\w.\\[\\]]+\\s*[<>]=?\\s*[\\w.\\[\\]]+\\s*\\)",
+      "message": "Comparator returns a boolean (a > b): sort treats true as 1 and false as 0 (equal), so results depend on the engine and input order.",
+      "fix": "Return a negative, zero or positive number: (a, b) => a - b, or a.localeCompare(b) for strings, or (a > b) - (a < b).",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/leaderboard.js",
+        "bad": "players.sort((a, b) => a.score > b.score);",
+        "good": "players.sort((a, b) => b.score - a.score);"
+      }
+    },
+    {
+      "id": "cpp-sort-nonstrict-comparator",
+      "severity": "high",
+      "files": "\\.(cc|cpp|cxx|hpp|hh|h)$",
+      "match": "\\b(std::)?(sort|stable_sort|partial_sort|nth_element|make_heap|priority_queue|set|map)\\b[^;]{0,200}\\[[^\\]]{0,20}\\]\\s*\\([^)]{0,80}\\)\\s*(->\\s*bool\\s*)?\\{\\s*return\\s+[^;<>]{1,60}(<=|>=)[^;]{1,60};",
+      "message": "Comparator uses <= or >=, which is not a strict weak ordering: std::sort has undefined behaviour and can read out of bounds or crash.",
+      "fix": "Use a strict comparison (a < b or a > b); for ties, compare a secondary key with std::tie(a.x, a.y) < std::tie(b.x, b.y).",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/rank.cpp",
+        "bad": "std::sort(v.begin(), v.end(), [](const Item& a, const Item& b) { return a.score >= b.score; });",
+        "good": "std::sort(v.begin(), v.end(), [](const Item& a, const Item& b) { return a.score > b.score; });"
+      }
+    },
+    {
+      "id": "rust-sort-partial-cmp-unwrap",
+      "severity": "medium",
+      "files": "\\.rs$",
+      "match": "\\.(sort_by|sort_unstable_by|max_by|min_by|binary_search_by|select_nth_unstable_by)\\(\\s*\\|[^|]{1,40}\\|\\s*[^;]{0,80}\\.partial_cmp\\([^)]{1,60}\\)\\s*\\.unwrap\\(\\)",
+      "message": "Float comparison via partial_cmp().unwrap(): one NaN panics the whole sort (or max/min), often on real-world data.",
+      "fix": "Use f64::total_cmp / f32::total_cmp (a.total_cmp(b)), or filter NaN first and document it; for structs compare a.x.total_cmp(&b.x).",
+      "see": "structure-selection.md",
+      "examples": {
+        "path": "src/rank.rs",
+        "bad": "scores.sort_by(|a, b| a.partial_cmp(b).unwrap());",
+        "good": "scores.sort_by(|a, b| a.total_cmp(b));"
+      }
+    },
+    {
+      "id": "py-list-pop-front-in-loop",
+      "severity": "medium",
+      "files": "\\.py$",
+      "match": "^[ \\t]*while\\b[^\\n]{0,80}:[ \\t]*\\n([ \\t][^\\n]{0,180}\\n){0,6}[ \\t]+[^\\n]{0,80}\\b\\w+\\.pop\\(0\\)",
+      "unless": "\\bdeque\\b",
+      "message": "list.pop(0) inside a loop shifts every element each time: a BFS or work queue becomes O(n^2) and stalls on large inputs.",
+      "fix": "Use collections.deque with popleft() (O(1)), or iterate with an index pointer over the list.",
+      "see": "structure-selection.md",
+      "examples": {
+        "path": "graph/bfs.py",
+        "bad": "queue = [start]\nwhile queue:\n    node = queue.pop(0)\n    for nxt in adj[node]:\n        queue.append(nxt)",
+        "good": "from collections import deque\nqueue = deque([start])\nwhile queue:\n    node = queue.popleft()\n    for nxt in adj[node]:\n        queue.append(nxt)"
+      }
+    },
+    {
+      "id": "py-list-used-as-set",
+      "severity": "low",
+      "files": "\\.py$",
+      "match": "^[ \\t]*(\\w+)\\s*=\\s*\\[\\][ \\t]*\\n(?:[^\\n]{0,200}\\n){0,8}?[ \\t]+if\\s+[\\w.\\[\\]]+\\s+not\\s+in\\s+\\1\\s*:[ \\t]*\\n[ \\t]+\\1\\.append\\(",
+      "message": "A list is used as a seen-set (`if x not in seen: seen.append(x)`): each check scans the list, making dedupe O(n^2).",
+      "fix": "Use a set for membership (seen = set(); seen.add(x)); to keep order too, dict.fromkeys(items) or a set beside the output list.",
+      "see": "structure-selection.md",
+      "examples": {
+        "path": "etl/dedupe.py",
+        "bad": "seen = []\nfor row in rows:\n    if row.id not in seen:\n        seen.append(row.id)",
+        "good": "seen = set()\nfor row in rows:\n    if row.id not in seen:\n        seen.add(row.id)"
+      }
+    },
+    {
+      "id": "js-includes-push-dedupe",
+      "severity": "low",
+      "files": "\\.(m?[jt]sx?|vue|svelte)$",
+      "match": "\\bif\\s*\\(\\s*!\\s*(\\w+)\\.includes\\([^)]{1,80}\\)\\s*\\)\\s*\\{?\\s*\\1\\.push\\(|\\bif\\s*\\(\\s*(\\w+)\\.indexOf\\([^)]{1,80}\\)\\s*===?\\s*-1\\s*\\)\\s*\\{?\\s*\\2\\.push\\(",
+      "message": "Dedupe with includes/indexOf + push scans the array for every item: O(n^2) on large lists.",
+      "fix": "Track membership in a Set (const seen = new Set(); if (!seen.has(x)) { seen.add(x); out.push(x); }) or use [...new Set(items)].",
+      "see": "structure-selection.md",
+      "examples": {
+        "path": "src/tags.ts",
+        "bad": "for (const t of tags) {\n  if (!unique.includes(t)) unique.push(t);\n}",
+        "good": "const seen = new Set<string>();\nfor (const t of tags) {\n  if (!seen.has(t)) { seen.add(t); unique.push(t); }\n}"
+      }
+    },
+    {
+      "id": "midpoint-int-overflow",
+      "severity": "medium",
+      "files": "\\.(c|cc|cpp|cxx|h|hpp|java|cs|go|kt|swift)$",
+      "match": "\\bwhile\\s*\\(?\\s*(lo|low|left|l|start|begin|L)\\s*<=?\\s*(hi|high|right|r|end|R)\\b[^\\n]{0,40}\\n(?:[^\\n]{0,200}\\n){0,4}?[^\\n]{0,80}(?<!\\b(?:double|float|Double|Float|float64|float32|f64|f32)\\s{1,4})\\b\\w{1,12}\\s*:?=\\s*\\(\\s*\\1\\s*\\+\\s*\\2\\s*\\)\\s*(/\\s*2|>>\\s*1)\\b",
+      "flags": "i",
+      "message": "Binary-search midpoint (lo + hi) / 2 overflows int when lo + hi > 2^31 - 1 (big arrays, or searching on values): mid goes negative.",
+      "fix": "Use lo + (hi - lo) / 2 (or (lo + hi) >>> 1 in Java), or a 64-bit type for the sum.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/Search.java",
+        "bad": "while (low <= high) {\n    int mid = (low + high) / 2;\n    if (a[mid] < key) low = mid + 1; else high = mid - 1;\n}",
+        "good": "while (low <= high) {\n    int mid = low + (high - low) / 2;\n    if (a[mid] < key) low = mid + 1; else high = mid - 1;\n}"
+      }
+    },
+    {
+      "id": "py-sum-flatten-lists",
+      "severity": "low",
+      "files": "\\.py$",
+      "match": "\\bsum\\(\\s*[^,()\\n]{1,80}(\\([^()\\n]{0,40}\\))?[^,()\\n]{0,40},\\s*(start\\s*=\\s*)?\\[\\]\\s*\\)",
+      "message": "sum(lists, []) flattens by repeated concatenation, copying the growing result each time: O(n^2) for many lists.",
+      "fix": "Use list(itertools.chain.from_iterable(lists)) or a comprehension [x for sub in lists for x in sub].",
+      "see": "structure-selection.md",
+      "examples": {
+        "path": "utils/flatten.py",
+        "bad": "flat = sum(chunks, [])",
+        "good": "flat = list(itertools.chain.from_iterable(chunks))"
+      }
+    },
+    {
+      "id": "js-array-shift-queue",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|vue|svelte)$",
+      "match": "\\bwhile\\s*\\(\\s*(\\w+)\\.length(\\s*(>|!==?)\\s*0)?\\s*\\)\\s*\\{(?:[^\\n]{0,200}\\n){0,3}?[^\\n]{0,120}\\b\\1\\.shift\\(\\)",
+      "message": "Array.shift() used as a queue inside a loop: each shift moves every element, so BFS/queue processing becomes O(n^2) on large inputs.",
+      "fix": "Keep a head index (`for (let h = 0; h < q.length; h++) { const x = q[h]; ... }`) or a ring-buffer deque; reset the array when the head passes half.",
+      "see": "structure-selection.md",
+      "examples": {
+        "path": "src/graph/bfs.ts",
+        "bad": "const queue = [start];\nwhile (queue.length) {\n  const u = queue.shift()!;\n  for (const v of adj[u]) if (!seen[v]) { seen[v] = true; queue.push(v); }\n}",
+        "good": "const queue = [start];\nfor (let head = 0; head < queue.length; head++) {\n  const u = queue[head];\n  for (const v of adj[u]) if (!seen[v]) { seen[v] = true; queue.push(v); }\n}"
+      }
+    },
+    {
+      "id": "jvm-subtraction-comparator",
+      "severity": "medium",
+      "files": "\\.(java|kt|scala|groovy)$",
+      "match": "^[^\\n]{0,160}?\\b(?:sort|sorted|sortWith|PriorityQueue|TreeMap|TreeSet|Comparator|min|max|thenComparing|binarySearch)\\b[^\\n]{0,80}?\\(\\s*(\\w+)\\s*,\\s*(\\w+)\\s*\\)\\s*->\\s*(?:\\1(\\.\\w+(?:\\(\\))?)?\\s*-\\s*\\2\\3|\\2(\\.\\w+(?:\\(\\))?)?\\s*-\\s*\\1\\4)\\s*[)\\n;]|\\bint\\s+compareTo\\s*\\(\\s*(?:final\\s+)?\\w+\\s+(\\w+)\\s*\\)\\s*\\{\\s*return\\s+(?:this\\.)?(\\w+)\\s*-\\s*\\5\\.\\6\\s*;",
+      "message": "Comparator returns a - b: int subtraction overflows for large or opposite-sign values, so sort and TreeMap order silently break.",
+      "fix": "Use Integer.compare(a, b) / Long.compare, Comparator.comparingInt(X::key), or compareValues/compareBy in Kotlin.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/main/java/app/Ranking.java",
+        "bad": "scores.sort((a, b) -> b.points() - a.points());",
+        "good": "scores.sort(Comparator.comparingInt(Score::points).reversed());"
+      }
+    },
+    {
+      "id": "cpp-lower-bound-on-set",
+      "severity": "medium",
+      "files": "\\.(cc|cpp|cxx|hpp|hh|h)$",
+      "match": "\\b(?:std::)?(?:multi)?(?:set|map)<[^;\\n]{1,80}>\\s+(\\w+)\\s*[;{=(][\\s\\S]{0,3000}?\\b(?:std::)?(?:lower_bound|upper_bound)\\(\\s*\\1\\.(?:c?begin)\\(\\)",
+      "message": "std::lower_bound on std::set/map iterators is O(n): they are not random-access, so each call walks the tree linearly (TLE on big inputs).",
+      "fix": "Call the member: s.lower_bound(x) / s.upper_bound(x), which is O(log n).",
+      "see": "structure-selection.md",
+      "examples": {
+        "path": "src/solve.cpp",
+        "bad": "std::set<int> seen;\nfor (int x : xs) seen.insert(x);\nauto it = std::lower_bound(seen.begin(), seen.end(), q);",
+        "good": "std::set<int> seen;\nfor (int x : xs) seen.insert(x);\nauto it = seen.lower_bound(q);"
+      }
+    }
+  ]
+}

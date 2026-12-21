@@ -1,0 +1,155 @@
+{
+  "domain": "xr-ar-vr",
+  "probes": [
+    {
+      "id": "webxr-window-raf-loop",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|vue|svelte|html?)$",
+      "when": "xr\\.enabled\\s*=\\s*true",
+      "match": "\\brequestAnimationFrame\\s*\\(",
+      "unless": "setAnimationLoop",
+      "message": "three.js XR app renders from window.requestAnimationFrame: it does not run per XR frame, so the headset shows a frozen or stuttering image.",
+      "fix": "Drive rendering with renderer.setAnimationLoop(fn), which uses the XR session's frame callback when a session is active.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/vr/main.js",
+        "bad": "renderer.xr.enabled = true;\nfunction loop() {\n  renderer.render(scene, camera);\n  requestAnimationFrame(loop);\n}\nloop();",
+        "good": "renderer.xr.enabled = true;\nrenderer.setAnimationLoop(() => {\n  renderer.render(scene, camera);\n});"
+      }
+    },
+    {
+      "id": "webxr-optional-feature-required",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|vue|svelte|html?)$",
+      "match": "requiredFeatures\\s*:\\s*\\[[^\\]]{0,200}['\"](hand-tracking|anchors|layers|dom-overlay|depth-sensing|light-estimation|plane-detection|mesh-detection|camera-access)['\"]",
+      "message": "Non-essential WebXR feature listed as required: the session fails outright on browsers or devices without it (or when the user denies it).",
+      "fix": "Move it to optionalFeatures and check session.enabledFeatures or the API's presence, with a fallback when it is missing.",
+      "see": "webxr-web.md",
+      "examples": {
+        "path": "src/ar/session.ts",
+        "bad": "const session = await navigator.xr.requestSession('immersive-ar', { requiredFeatures: ['hit-test', 'dom-overlay'], domOverlay: { root } });",
+        "good": "const session = await navigator.xr.requestSession('immersive-ar', { requiredFeatures: ['hit-test'], optionalFeatures: ['dom-overlay'], domOverlay: { root } });"
+      },
+      "when": "(?<![\\s\\S])(?![^\\n]{0,300}(?:layer|anchor|depth|plane|mesh-detect|hand|light-estim|camera-access|dom-overlay))"
+    },
+    {
+      "id": "xr-input-source-by-index",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|vue|svelte)$",
+      "match": "\\binputSources\\s*\\[\\s*[0-3]\\s*\\]",
+      "message": "XR input chosen by array index: order and count differ per device (hands, transient pinch inputs on visionOS), so the wrong hand or nothing responds.",
+      "fix": "Handle select/squeeze events and inputsourceschange, keyed by the XRInputSource object and its handedness/targetRayMode.",
+      "see": "webxr-web.md",
+      "examples": {
+        "path": "src/xr/input.ts",
+        "bad": "const right = session.inputSources[0];\nif (right.gamepad.buttons[0].pressed) fire();",
+        "good": "for (const src of session.inputSources) {\n  if (src.handedness === 'right' && src.gamepad?.buttons[0]?.pressed) fire();\n}"
+      }
+    },
+    {
+      "id": "xr-tracked-pointer-only",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|vue|svelte)$",
+      "match": "targetRayMode\\s*!==?\\s*['\"]tracked-pointer['\"]\\s*\\)\\s*\\{?\\s*(?:return|continue)\\b|addEventListener\\(\\s*['\"](?:select|selectstart|selectend|squeeze|squeezestart)['\"][^\\n]{0,80}\\{[ \\t]*\\r?\\n(?:(?![^\\n]{0,200}(?:addEventListener|^\\s*\\}\\s*\\)))[^\\n]{0,200}\\n){0,8}?(?![^\\n]{0,200}addEventListener)[^\\n]{0,200}targetRayMode\\s*===?\\s*['\"]tracked-pointer['\"]",
+      "unless": "transient-pointer|['\"]screen['\"]",
+      "message": "Interaction gated on targetRayMode 'tracked-pointer': Vision Pro pinch (transient-pointer), gaze and phone screen taps are ignored.",
+      "fix": "Accept transient-pointer and screen too (use select events, gaze ray at selectstart, gripSpace for held objects).",
+      "see": "webxr-web.md",
+      "examples": {
+        "path": "src/xr/input.ts",
+        "bad": "session.addEventListener('selectstart', (e) => {\n  if (e.inputSource.targetRayMode !== 'tracked-pointer') return;\n  grab(e);\n});",
+        "good": "session.addEventListener('inputsourceschange', (e) => {\n  for (const s of e.added) if (s.targetRayMode === 'tracked-pointer') loadControllerMesh(s);\n});\nsession.addEventListener('selectstart', (e) => grab(e));"
+      }
+    },
+    {
+      "id": "xr-camera-moved-by-code",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|vue|svelte)$",
+      "when": "xr\\.enabled|immersive-vr|XRSession|@react-three/xr",
+      "match": "\\bcamera\\.(position|rotation)\\.[xyz]\\s*[-+]=",
+      "unless": "isPresenting",
+      "message": "XR camera moved by code each frame: the headset overrides its pose (so it does nothing) or it moves the user's view without input, which causes sickness.",
+      "fix": "Put the camera in a rig Group and move/rotate the rig for locomotion (teleport, snap turn), never the camera itself.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/vr/locomotion.js",
+        "bad": "renderer.xr.enabled = true;\nfunction update(dt) {\n  camera.position.z -= speed * dt;\n}",
+        "good": "renderer.xr.enabled = true;\nconst rig = new THREE.Group(); rig.add(camera);\nfunction update(dt) {\n  rig.position.z -= speed * dt;\n}"
+      }
+    },
+    {
+      "id": "xr-framebuffer-supersampled",
+      "severity": "low",
+      "files": "\\.(m?[jt]sx?|vue|svelte)$",
+      "match": "setFramebufferScaleFactor\\s*\\(\\s*(1\\.0*[1-9]\\d*|[2-9](\\.\\d+)?)\\s*\\)",
+      "message": "XR framebuffer scaled above 1.0: fragment cost grows with the square of the factor, and standalone headsets drop below the display rate.",
+      "fix": "Keep the scale at 1.0 or below (0.8-0.9 as a last resort when fragment-bound) and profile on the device.",
+      "see": "MODULE.md#performance",
+      "examples": {
+        "path": "src/vr/setup.ts",
+        "bad": "renderer.xr.setFramebufferScaleFactor(1.5);",
+        "good": "renderer.xr.setFramebufferScaleFactor(1.0);"
+      }
+    },
+    {
+      "id": "webxr-ar-without-support-check",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|vue|svelte|html?)$",
+      "match": "requestSession\\s*\\(\\s*['\"]immersive-(ar|vr)['\"]",
+      "unless": "isSessionSupported|ARButton|VRButton|XRButton|createDefaultXRExperience|createXRStore|enterAR|enterVR",
+      "message": "XR session requested with no isSessionSupported check: iPhone Safari and many desktops have no support, so users hit a button that throws.",
+      "fix": "Show the enter button only after navigator.xr?.isSessionSupported(mode) resolves true, catch requestSession errors, and keep a non-XR fallback.",
+      "see": "webxr-web.md",
+      "examples": {
+        "path": "src/ar/enter.js",
+        "bad": "button.onclick = async () => {\n  const s = await navigator.xr.requestSession('immersive-ar', { requiredFeatures: ['hit-test'] });\n  start(s);\n};",
+        "good": "if (await navigator.xr?.isSessionSupported('immersive-ar')) button.hidden = false;\nbutton.onclick = async () => {\n  const s = await navigator.xr.requestSession('immersive-ar', { requiredFeatures: ['hit-test'] });\n  start(s);\n};"
+      }
+    },
+    {
+      "id": "unity-xr-sync-scene-load",
+      "severity": "medium",
+      "files": "\\.cs$",
+      "when": "UnityEngine\\.XR|XRInteractionToolkit|XR\\.Interaction|XROrigin|OpenXR|Unity\\.XR",
+      "match": "\\bSceneManager\\.LoadScene\\s*\\(",
+      "message": "Synchronous scene load in an XR app: the headset shows a frozen frame for the whole load, which is disorienting and can look like a hang.",
+      "fix": "Use SceneManager.LoadSceneAsync (with a lightweight loading environment) and warm up shaders before activation.",
+      "see": "unity-native-xr.md",
+      "examples": {
+        "path": "Assets/Scripts/LevelLoader.cs",
+        "bad": "using UnityEngine.XR.Interaction.Toolkit;\npublic class LevelLoader : MonoBehaviour {\n  public void Go() { SceneManager.LoadScene(\"Level2\"); }\n}",
+        "good": "using UnityEngine.XR.Interaction.Toolkit;\npublic class LevelLoader : MonoBehaviour {\n  public void Go() { StartCoroutine(Load()); }\n  IEnumerator Load() { var op = SceneManager.LoadSceneAsync(\"Level2\"); while (!op.isDone) yield return null; }\n}"
+      }
+    },
+    {
+      "id": "arkit-session-never-paused",
+      "severity": "low",
+      "files": "\\.swift$",
+      "match": "\\.session\\.run\\s*\\(",
+      "unless": "\\.session\\.pause\\s*\\(|ARSessionNavigation|automaticallyConfigureSession",
+      "message": "ARKit session started but never paused: camera, sensors and tracking keep running off-screen, draining battery and heating the phone.",
+      "fix": "Pause the session in viewWillDisappear / scene phase changes and run it again with the saved configuration on return.",
+      "see": "comfort-ux-mobile-ar.md",
+      "examples": {
+        "path": "App/ARViewController.swift",
+        "bad": "override func viewWillAppear(_ animated: Bool) {\n  super.viewWillAppear(animated)\n  arView.session.run(ARWorldTrackingConfiguration())\n}",
+        "good": "override func viewWillAppear(_ animated: Bool) {\n  super.viewWillAppear(animated)\n  arView.session.run(ARWorldTrackingConfiguration())\n}\noverride func viewWillDisappear(_ animated: Bool) {\n  super.viewWillDisappear(animated)\n  arView.session.pause()\n}"
+      }
+    },
+    {
+      "id": "unity-xr-camera-transform-set",
+      "severity": "medium",
+      "files": "\\.cs$",
+      "when": "UnityEngine\\.XR|Unity\\.XR|XROrigin|XRInteractionToolkit|XR\\.Interaction|OpenXR",
+      "match": "\\b(?:Camera\\.main|xrCamera|vrCamera|hmdCamera|headCamera|mainCamera)\\.transform\\.(?:position|rotation|localPosition|localRotation)\\s*[-+]?=(?!=)|\\b(?:Camera\\.main|xrCamera|vrCamera|hmdCamera|headCamera|mainCamera)\\.transform\\.(?:Translate|Rotate|LookAt)\\s*\\(",
+      "message": "XR camera transform set by code: the tracked pose overwrites it next frame or the view moves without the user, causing judder and nausea.",
+      "fix": "Move or rotate the XR Origin (rig) instead, e.g. xrOrigin.MoveCameraToWorldLocation / rotate the origin around the camera; never write the head camera transform.",
+      "see": "unity-native-xr.md",
+      "examples": {
+        "path": "Assets/Scripts/Teleporter.cs",
+        "bad": "using UnityEngine;\nusing Unity.XR.CoreUtils;\npublic class Teleporter : MonoBehaviour {\n  public void Go(Vector3 p) { Camera.main.transform.position = p; }\n}",
+        "good": "using UnityEngine;\nusing Unity.XR.CoreUtils;\npublic class Teleporter : MonoBehaviour {\n  public XROrigin origin;\n  public void Go(Vector3 p) { origin.MoveCameraToWorldLocation(p); }\n}"
+      }
+    }
+  ]
+}

@@ -1,0 +1,177 @@
+{
+  "domain": "languages",
+  "probes": [
+    {
+      "id": "py-requests-no-timeout",
+      "severity": "medium",
+      "files": "\\.py$",
+      "match": "\\brequests\\.(get|post|put|patch|delete|head|options|request)\\((?!(?:[^()]|\\((?:[^()]|\\([^()]{0,120}\\)){0,200}\\)){0,800}?(\\btimeout\\s*=|\\*\\*))",
+      "message": "requests call without timeout= waits forever on a stalled server: workers hang and the queue backs up.",
+      "fix": "Pass timeout=(connect, read), e.g. timeout=(3.05, 10), on every call (or use httpx with a client-level timeout).",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "app/clients/courier.py",
+        "bad": "import requests\n\nresp = requests.post(URL, json=payload)\nresp.raise_for_status()",
+        "good": "import requests\n\nresp = requests.post(URL, json=payload, timeout=(3.05, 10))\nresp.raise_for_status()"
+      },
+      "when": "^\\s*(import\\s+requests\\b|from\\s+requests\\s+import\\b)"
+    },
+    {
+      "id": "py-except-pass",
+      "severity": "low",
+      "files": "\\.py$",
+      "match": "^\\s*except(\\s+(Exception|BaseException))?(\\s+as\\s+\\w+)?\\s*:\\s*\\n\\s*pass\\b",
+      "message": "Exception caught and silently dropped: failures look like success and the root cause is lost.",
+      "fix": "Catch the specific exception you expect; otherwise log once with context and re-raise (raise AppError(...) from e).",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "app/sync.py",
+        "bad": "try:\n    push(order)\nexcept Exception:\n    pass",
+        "good": "try:\n    push(order)\nexcept TimeoutError as e:\n    log.warning(\"push timed out\", extra={\"order\": order.id})\n    raise SyncError(\"push failed\") from e"
+      }
+    },
+    {
+      "id": "py-datetime-utcnow",
+      "severity": "medium",
+      "files": "\\.py$",
+      "match": "\\bdatetime\\.utcnow\\(\\)|\\bdatetime\\.utcfromtimestamp\\(",
+      "message": "utcnow()/utcfromtimestamp() return naive datetimes (deprecated since 3.12): mixing them with aware values shifts times by the server's offset.",
+      "fix": "Use datetime.now(timezone.utc) / datetime.fromtimestamp(ts, tz=timezone.utc); convert to Africa/Algiers only at the edge.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "app/models.py",
+        "bad": "created_at = datetime.utcnow()",
+        "good": "created_at = datetime.now(timezone.utc)"
+      }
+    },
+    {
+      "id": "py-yaml-unsafe-load",
+      "severity": "high",
+      "files": "\\.py$",
+      "match": "\\byaml\\.unsafe_load(_all)?\\(|\\byaml\\.load(_all)?\\([^\\n]{0,200}?Loader\\s*=\\s*(yaml\\.)?(Unsafe|Full)?Loader\\b|\\byaml\\.load(_all)?\\([^\\n,()]{1,120}(\\([^()\\n]{0,80}\\))?,\\s*(yaml\\.)?(Unsafe|Full)?Loader\\s*\\)",
+      "message": "YAML loaded with a non-safe loader: a crafted document can construct arbitrary Python objects and run code.",
+      "fix": "Use yaml.safe_load(...) (or Loader=yaml.SafeLoader / CSafeLoader) for any data you did not write yourself.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "app/config.py",
+        "bad": "cfg = yaml.load(upload.read(), Loader=yaml.Loader)",
+        "good": "cfg = yaml.safe_load(upload.read())"
+      }
+    },
+    {
+      "id": "go-http-default-client",
+      "severity": "medium",
+      "files": "\\.go$",
+      "match": "\\bhttp\\.(Get|Post|PostForm|Head)\\(|\\bhttp\\.DefaultClient\\.(Do|Get|Post)\\(",
+      "message": "net/http default client has no timeout: one slow upstream blocks the goroutine forever and leaks connections.",
+      "fix": "Use a shared &http.Client{Timeout: 10 * time.Second} and per-request context deadlines (http.NewRequestWithContext).",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "internal/courier/client.go",
+        "bad": "resp, err := http.Get(baseURL + \"/track/\" + id)",
+        "good": "req, _ := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+\"/track/\"+id, nil)\nresp, err := c.http.Do(req)"
+      }
+    },
+    {
+      "id": "go-errorf-v-loses-cause",
+      "severity": "low",
+      "files": "\\.go$",
+      "match": "fmt\\.Errorf\\(\\s*\"[^\"\\n]{0,160}%v[^\"\\n]{0,80}\"\\s*,(?:[^()\\n]{0,120},)?\\s*err\\s*\\)",
+      "unless": "%w",
+      "message": "Error wrapped with %v: errors.Is/As can no longer see the cause, so retry and not-found handling upstream silently break.",
+      "fix": "Wrap with %w: fmt.Errorf(\"load %s: %w\", id, err).",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "internal/store/orders.go",
+        "bad": "return fmt.Errorf(\"load order %s: %v\", id, err)",
+        "good": "return fmt.Errorf(\"load order %s: %w\", id, err)"
+      }
+    },
+    {
+      "id": "cs-sync-over-async",
+      "severity": "medium",
+      "files": "\\.cs$",
+      "match": "\\w+Async\\([^;\\n]{0,200}\\)\\s*\\.(Result\\b|Wait\\(\\)|GetAwaiter\\(\\)\\.GetResult\\(\\))",
+      "message": "Blocking on an async call (.Result/.Wait()) starves the thread pool and can deadlock under load or with a sync context.",
+      "fix": "Make the caller async and await the call all the way up; in Main use async Task Main.",
+      "see": "csharp-dotnet.md",
+      "examples": {
+        "path": "src/Orders/OrderService.cs",
+        "bad": "var order = _repo.GetOrderAsync(id).Result;",
+        "good": "var order = await _repo.GetOrderAsync(id);"
+      }
+    },
+    {
+      "id": "cs-httpclient-per-call",
+      "severity": "medium",
+      "files": "\\.cs$",
+      "match": "using\\s*\\(?\\s*(var|HttpClient)\\s+\\w+\\s*=\\s*new\\s+HttpClient\\s*\\(",
+      "message": "HttpClient created and disposed per call: sockets stay in TIME_WAIT and the app exhausts ports under load; DNS changes are also missed.",
+      "fix": "Inject IHttpClientFactory (typed or named client) or reuse one static HttpClient with PooledConnectionLifetime.",
+      "see": "csharp-dotnet.md",
+      "examples": {
+        "path": "src/Shipping/YalidineClient.cs",
+        "bad": "using var http = new HttpClient();\nvar res = await http.GetAsync(url);",
+        "good": "var http = _factory.CreateClient(\"yalidine\");\nvar res = await http.GetAsync(url);"
+      }
+    },
+    {
+      "id": "php-unserialize-user-input",
+      "severity": "high",
+      "files": "\\.php$",
+      "match": "\\bunserialize\\(\\s*(\\$_(GET|POST|REQUEST|COOKIE)\\b|\\$request->(input|get|cookie|query|post)\\(|\\$request->(cookies|query|request)->get\\(|(base64_decode|urldecode|gzuncompress)\\(\\s*\\$_(GET|POST|REQUEST|COOKIE)\\b|\\$this->request->(getPost|getGet|getVar|getCookie)\\()",
+      "message": "unserialize on request data lets an attacker instantiate classes and trigger gadget chains (object injection, often RCE).",
+      "fix": "Use json_decode for client data; if unserialize is unavoidable on trusted data, pass ['allowed_classes' => false].",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "app/Http/Controllers/CartController.php",
+        "bad": "$cart = unserialize($_COOKIE['cart']);",
+        "good": "$cart = json_decode($_COOKIE['cart'] ?? '[]', true, 8, JSON_THROW_ON_ERROR);"
+      }
+    },
+    {
+      "id": "date-pattern-week-year",
+      "severity": "medium",
+      "files": "\\.(java|kt|kts|scala|groovy|swift)$",
+      "match": "\\b(ofPattern|SimpleDateFormat|forPattern|dateFormat\\s*=)\\(?\\s*\"(?![^\"\\n]{0,60}w)[^\"\\n]{0,40}YYYY[^\"\\n]{0,40}\"",
+      "message": "Date pattern uses YYYY (week-based year) instead of yyyy: dates in the last days of December print next year's number, a classic year-end outage.",
+      "fix": "Use yyyy for the calendar year (also check DD vs dd and hh vs HH); keep YYYY only together with a week field (ww) for ISO week dates.",
+      "see": "silent-semantics-traps.md",
+      "examples": {
+        "path": "src/main/java/app/InvoiceNumber.java",
+        "bad": "private static final DateTimeFormatter F = DateTimeFormatter.ofPattern(\"YYYY-MM-dd\");",
+        "good": "private static final DateTimeFormatter F = DateTimeFormatter.ofPattern(\"yyyy-MM-dd\");"
+      }
+    },
+    {
+      "id": "cs-async-void-method",
+      "severity": "medium",
+      "files": "\\.cs$",
+      "match": "^(?![^\\n]{0,120}\\boverride\\b)[^\\n]{0,120}\\basync\\s+void\\s+\\w+\\s*\\((?![^)]{0,200}EventArgs)",
+      "message": "async void method outside an event handler: callers cannot await it and an exception inside crashes the process instead of reaching a catch.",
+      "fix": "Return Task (or ValueTask) and await it; keep async void only for UI event handlers (object sender, EventArgs e) and wrap their body in try/catch.",
+      "see": "silent-semantics-traps.md",
+      "examples": {
+        "path": "src/Services/SyncService.cs",
+        "bad": "public async void SyncOrders(int shopId)\n{\n    await _client.PushAsync(shopId);\n}",
+        "good": "public async Task SyncOrders(int shopId)\n{\n    await _client.PushAsync(shopId);\n}"
+      }
+    },
+    {
+      "id": "elixir-to-atom-on-input",
+      "severity": "high",
+      "files": "^(?!(.*/)?mix/).*\\.exs?$",
+      "when": "\\b(params|conn|socket|payload|Jason|Plug)\\b",
+      "match": "\\bString\\.to_atom\\(\\s*(?![\"\\s)])|\\|>\\s*String\\.to_atom\\(\\s*\\)",
+      "message": "String.to_atom on runtime data: atoms are never garbage-collected, so clients can fill the atom table and crash the whole BEAM node.",
+      "fix": "Use String.to_existing_atom/1 for known values, or map allowed strings explicitly (%{\"asc\" => :asc, \"desc\" => :desc}); keep strings as map keys.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "lib/shop_web/controllers/order_controller.ex",
+        "bad": "def index(conn, params) do\n  sort = String.to_atom(params[\"sort\"])\n  json(conn, Orders.list(sort: sort))\nend",
+        "good": "def index(conn, params) do\n  sort = Map.get(%{\"asc\" => :asc, \"desc\" => :desc}, params[\"sort\"], :asc)\n  json(conn, Orders.list(sort: sort))\nend"
+      },
+      "unless": "\\buse\\s+Mix\\.Task\\b"
+    }
+  ]
+}

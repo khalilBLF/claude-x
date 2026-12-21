@@ -1,0 +1,187 @@
+{
+  "domain": "frontend",
+  "probes": [
+    {
+      "id": "secret-in-public-env",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|vue|svelte|astro)$|(^|/)\\.env\\.(example|sample|template)$",
+      "match": "\\b(NEXT_PUBLIC|VITE|PUBLIC|NUXT_PUBLIC|EXPO_PUBLIC|REACT_APP)_(\\w*_)?(SECRET(_ACCESS)?(_KEY)?|PRIVATE_KEY|SERVICE_ROLE(_KEY)?|PASSWORD|DB_URL|DATABASE_URL|(OPENAI|ANTHROPIC|GROQ|MISTRAL|DEEPSEEK|COHERE|REPLICATE|RESEND|SENDGRID|STRIPE_SECRET)(_API)?_KEY)\\b",
+      "message": "A secret or paid-API key uses a client-exposed env prefix: it is inlined into the browser bundle at build time and readable by anyone.",
+      "fix": "Drop the public prefix, read it only in server-only code (import 'server-only', *.server.ts, server/), and rotate the key if it was ever built.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/lib/ai.ts",
+        "bad": "const openai = new OpenAI({ apiKey: import.meta.env.VITE_OPENAI_API_KEY });",
+        "good": "import 'server-only';\nconst openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });"
+      }
+    },
+    {
+      "id": "unsanitized-html-render",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|vue|svelte|astro)$",
+      "match": "dangerouslySetInnerHTML=\\{\\{\\s*__html\\s*:(?!\\s*(JSON\\.stringify|['\"][^'\"\\n]{0,300}['\"]\\s*[,}]|`(?:[^`$]|\\$\\{[A-Z_][A-Z0-9_]{0,40}(?:\\.\\w{1,40})?\\}){0,3000}`|[A-Z][A-Z0-9_]{2,40}\\s*[,}]|[\\w$?.]{0,60}\\b(highlighted\\w*|svg\\w*|qrSvg)\\b\\s*(\\?\\?\\s*(\"\"|''))?\\s*[,}]|renderSVG\\(|codeToHtml\\(|hljs\\.|Prism\\.highlight|escape\\w*\\(|sanitize\\w*\\(|t\\(\\s*['\"]|(safe|sanitized|clean)\\w*\\s*[,}]))|\\bv-html=\"(?!highlighted)|\\{@html\\s|set:html=",
+      "unless": "DOMPurify|dompurify|sanitize-html|sanitize\\w*\\(|purify\\(|xss\\(",
+      "message": "HTML string rendered without a sanitizer: any user-controlled part (CMS, markdown, comment) becomes stored XSS.",
+      "fix": "Sanitize with DOMPurify-class code on the trusted side before rendering, or render text/markdown components instead of raw HTML.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "components/Comment.tsx",
+        "bad": "export const Comment = ({ c }) => <div dangerouslySetInnerHTML={{ __html: c.body }} />;",
+        "good": "import DOMPurify from 'isomorphic-dompurify';\nexport const Comment = ({ c }) => <div dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(c.body) }} />;"
+      }
+    },
+    {
+      "id": "server-action-no-auth",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?)$",
+      "when": "^\\s*['\"]use server['\"]",
+      "match": "^export\\s+(default\\s+)?async\\s+function\\s+\\w+[\\s\\S]{0,600}?(\\b(prisma|db|tx)\\.\\w+\\.(create|update|upsert|delete)(Many)?\\(|\\bdb\\.(insert|update|delete)\\(|\\b(streamText|generateText|generateObject|streamObject)\\(|\\.(chat\\.completions|responses|messages)\\.create\\()",
+      "unless": "auth\\(|getSession|getServerSession|currentUser|requireUser|requireAuth|verifySession|getUser\\(|validateRequest|withAuth|authorize|session\\.user",
+      "message": "Server Action writes data or calls a paid LLM with no auth check in the file: every exported 'use server' function is a public POST endpoint, UI or not.",
+      "fix": "In each action: authenticate, load the object and check ownership/tenant, validate input with the shared schema, rate-limit paid calls, then act and revalidate.",
+      "see": "react-next.md",
+      "examples": {
+        "path": "app/orders/actions.ts",
+        "bad": "'use server';\nexport async function deleteOrder(id: string) {\n  await db.order.delete({ where: { id } });\n}",
+        "good": "'use server';\nexport async function deleteOrder(id: string) {\n  const user = await requireUser();\n  await db.order.deleteMany({ where: { id, ownerId: user.id } });\n}"
+      }
+    },
+    {
+      "id": "redirect-inside-try",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?)$",
+      "when": "next/navigation",
+      "match": "\\btry\\s*\\{[^}]{0,400}\\b(redirect|notFound|permanentRedirect)\\(",
+      "unless": "unstable_rethrow|isRedirectError|isNotFoundError",
+      "message": "Next redirect()/notFound() called inside try: they work by throwing, so the catch swallows the navigation and the user stays put.",
+      "fix": "Call redirect() after the try/catch, or call unstable_rethrow(err) first in the catch block.",
+      "see": "react-next.md",
+      "examples": {
+        "path": "app/login/actions.ts",
+        "bad": "import { redirect } from 'next/navigation';\nexport async function login(fd) {\n  try {\n    await signIn(fd);\n    redirect('/dashboard');\n  } catch (e) { return { error: 'failed' }; }\n}",
+        "good": "import { redirect } from 'next/navigation';\nexport async function login(fd) {\n  try {\n    await signIn(fd);\n  } catch (e) { return { error: 'failed' }; }\n  redirect('/dashboard');\n}"
+      }
+    },
+    {
+      "id": "postmessage-no-origin-check",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|vue|svelte|astro|html)$",
+      "match": "window\\.addEventListener\\(\\s*['\"]message['\"]|window\\.onmessage\\s*=",
+      "unless": "\\.origin\\b|\\b(e|ev|evt|event|msg|message)\\.source\\s*[!=]==|[!=]==\\s*(e|ev|evt|event|msg|message)\\.source\\b",
+      "message": "Window message listener never checks event.origin: any page that frames or opens this one can send it commands or data.",
+      "fix": "Return early unless event.origin is in an exact allowlist (or event.source is the iframe you created), then validate event.data before use.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "src/embed/bridge.ts",
+        "bad": "window.addEventListener('message', (e) => {\n  if (e.data.type === 'login') setToken(e.data.token);\n});",
+        "good": "window.addEventListener('message', (e) => {\n  if (e.origin !== 'https://app.example.com') return;\n  if (e.data.type === 'login') setToken(e.data.token);\n});"
+      }
+    },
+    {
+      "id": "open-redirect-param",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|vue|svelte)$",
+      "flags": "i",
+      "match": "(redirect|push|replace|assign|location\\.href\\s*=)\\(?\\s*[\\w.]*(searchParams|query|params)[\\w.]*(\\.get\\(\\s*)?\\[?['\"](next|returnTo|return_to|redirect|redirectTo|redirect_url|callbackUrl|returnUrl)['\"]",
+      "unless": "startsWith\\(\\s*['\"]/|isSafeRedirect|safeRedirect|isRelative|allowedRedirect|sameOrigin|new URL\\([^)]{0,80}\\)\\.origin",
+      "message": "Redirect target taken from the URL without validation: attackers craft login links that bounce users to a phishing site.",
+      "fix": "Accept only relative paths starting with a single '/' (reject '//' and '/\\'), or check the parsed URL's origin against an allowlist.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "app/login/page.tsx",
+        "bad": "router.push(searchParams.get('next') ?? '/');",
+        "good": "const next = searchParams.get('next');\nrouter.push(next && next.startsWith('/') && !next.startsWith('//') ? next : '/');"
+      }
+    },
+    {
+      "id": "token-in-localstorage",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|vue|svelte)$",
+      "flags": "i",
+      "match": "localStorage\\.setItem\\(\\s*['\"`][\\w.-]*(token|jwt|access|refresh|session)[\\w.-]*['\"`]",
+      "message": "Auth token stored in localStorage: any XSS or injected third-party script can read it and replay the session from anywhere.",
+      "fix": "Keep the session in an HttpOnly; Secure; SameSite=Lax cookie set by the server (BFF pattern); keep only non-secret UI state in storage.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "src/auth/login.ts",
+        "bad": "const { token } = await res.json();\nlocalStorage.setItem('access_token', token);",
+        "good": "await fetch('/api/login', { method: 'POST', body, credentials: 'include' });\nlocalStorage.setItem('last_tab', 'orders');"
+      }
+    },
+    {
+      "id": "effect-fetch-race",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx)$",
+      "match": "useEffect\\(\\s*\\(\\)\\s*=>\\s*\\{[^}]{0,300}?\\bfetch\\(",
+      "unless": "AbortController|signal|ignore\\s*=\\s*true|cancel+ed\\s*=\\s*true|active\\s*=\\s*false|useQuery|useSWR",
+      "message": "Fetch in useEffect with no abort or stale-response guard: a slow earlier request can overwrite newer results (wrong user, page, or search).",
+      "fix": "Abort in the cleanup (AbortController) or ignore results from outdated runs; better, load on the server or use TanStack Query keyed by every input.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "src/components/Search.tsx",
+        "bad": "useEffect(() => {\n  fetch(`/api/search?q=${q}`).then(r => r.json()).then(setResults);\n}, [q]);",
+        "good": "useEffect(() => {\n  const ac = new AbortController();\n  fetch(`/api/search?q=${q}`, { signal: ac.signal }).then(r => r.json()).then(setResults).catch(() => {});\n  return () => ac.abort();\n}, [q]);"
+      }
+    },
+    {
+      "id": "client-imports-server-module",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?)$",
+      "when": "^\\s*['\"]use client['\"]",
+      "match": "^import\\s(?!type\\s)[^;\\n]{0,200}from\\s+['\"](drizzle-orm/(node-postgres|postgres-js|mysql2|neon-http|neon-serverless|better-sqlite3|libsql|d1)|pg|mysql2(/promise)?|postgres|mongoose|server-only|fs|fs/promises|node:fs|node:fs/promises|child_process|node:child_process)['\"]|^import\\s(?!type\\s)\\{[^}]{0,200}\\b(PrismaClient|db|prisma)\\b[^}]{0,200}\\}\\s*from\\s+['\"]([@~]/|\\.{1,2}/|@prisma/client)[\\w/.-]{0,80}['\"]",
+      "message": "A 'use client' file imports a database driver or server-only module: it is bundled for the browser, fails the build, or ships server code and config to users.",
+      "fix": "Keep the query in a Server Component, Server Action or route handler and pass plain data as props; client files may use `import type` only.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "app/orders/OrderTable.tsx",
+        "bad": "\"use client\";\nimport { PrismaClient } from '@prisma/client';\nconst db = new PrismaClient();",
+        "good": "\"use client\";\nimport type { Order } from '@prisma/client';\nexport function Row({ o }: { o: Order }) { return <tr><td>{o.id}</td></tr>; }"
+      }
+    },
+    {
+      "id": "async-client-component",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx)$",
+      "when": "^\\s*['\"]use client['\"]",
+      "match": "^export\\s+(default\\s+)?async\\s+function\\s+[A-Z]\\w*\\s*\\(",
+      "message": "Async component in a 'use client' file: only Server Components may be async; React throws or the subtree never renders in the browser.",
+      "fix": "Load the data in a Server Component parent and pass it as props, or keep the client component sync and read a promise with use() or a query hook.",
+      "see": "react-next.md",
+      "examples": {
+        "path": "app/profile/Profile.tsx",
+        "bad": "\"use client\";\nexport default async function Profile() {\n  const me = await fetch('/api/me').then(r => r.json());\n  return <p>{me.name}</p>;\n}",
+        "good": "\"use client\";\nimport { use } from 'react';\nexport default function Profile({ me }: { me: Promise<{ name: string }> }) {\n  return <p>{use(me).name}</p>;\n}"
+      }
+    },
+    {
+      "id": "ssr-state-from-browser-api",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx)$",
+      "when": "^\\s*['\"]use client['\"]",
+      "match": "useState\\(\\s*(\\(\\)\\s*=>\\s*)?(window\\.|localStorage\\.|sessionStorage\\.|navigator\\.|document\\.|matchMedia\\()",
+      "message": "useState starts from window/localStorage in a 'use client' component: it also renders on the server (ReferenceError) and mismatches on hydration.",
+      "fix": "Start from a server-safe default, or read it with useSyncExternalStore + getServerSnapshot, or gate the component with use(browser()) (React 19.3) inside Suspense.",
+      "see": "react-next.md",
+      "examples": {
+        "path": "components/ThemeToggle.tsx",
+        "bad": "\"use client\";\nexport function ThemeToggle() {\n  const [theme, setTheme] = useState(() => localStorage.getItem('theme') ?? 'light');\n  return <button onClick={() => setTheme('dark')}>{theme}</button>;\n}",
+        "good": "\"use client\";\nexport function ThemeToggle() {\n  const [theme, setTheme] = useState('light');\n  useEffect(() => { setTheme(localStorage.getItem('theme') ?? 'light'); }, []);\n  return <button onClick={() => setTheme('dark')}>{theme}</button>;\n}"
+      }
+    },
+    {
+      "id": "public-env-dynamic-lookup",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?)$",
+      "when": "^\\s*['\"]use client['\"]",
+      "match": "\\bprocess\\.env\\[|\\bprocess\\.env\\s*[;,)]|\\}\\s*=\\s*process\\.env\\b",
+      "message": "Dynamic process.env access in a 'use client' file: only literal process.env.NEXT_PUBLIC_X is inlined at build, so this is undefined in the browser.",
+      "fix": "Write each variable as a literal process.env.NEXT_PUBLIC_X (t3-env style runtimeEnv map), or pass server-read config down as props.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "app/providers/analytics.tsx",
+        "bad": "\"use client\";\nconst env = clientSchema.parse(process.env);\nexport const id = env.NEXT_PUBLIC_ANALYTICS_ID;",
+        "good": "\"use client\";\nconst env = clientSchema.parse({ NEXT_PUBLIC_ANALYTICS_ID: process.env.NEXT_PUBLIC_ANALYTICS_ID });\nexport const id = env.NEXT_PUBLIC_ANALYTICS_ID;"
+      }
+    }
+  ]
+}

@@ -1,0 +1,149 @@
+{
+  "domain": "web-animation",
+  "probes": [
+    {
+      "id": "transition-all",
+      "severity": "low",
+      "files": "\\.(css|scss|less|pcss|html?|[jt]sx|vue|svelte|astro)$",
+      "match": "transition(-property)?\\s*:\\s*all\\b|[\\s\"'`]transition-all\\b[^\"'`\\n]{0,200}\\s(hover|focus|focus-visible|focus-within|active|group-hover|peer-[\\w-]{1,20}|open|aria-(expanded|selected|checked|pressed)|data-\\[(state|open|expanded|active|selected|checked)[^\\]\\n]{0,30}\\]):-?(w|h|min-w|min-h|max-w|max-h|size|top|left|right|bottom|inset(-[xy])?|m[trblxy]?|p[trblxy]?|gap|basis|grid-rows|grid-cols)-|\\s(hover|focus|focus-visible|focus-within|active|group-hover|peer-[\\w-]{1,20}|open|aria-(expanded|selected|checked|pressed)|data-\\[(state|open|expanded|active|selected|checked)[^\\]\\n]{0,30}\\]):-?(w|h|min-w|min-h|max-w|max-h|size|top|left|right|bottom|inset(-[xy])?|m[trblxy]?|p[trblxy]?|gap|basis|grid-rows|grid-cols)-[^\"'`\\n]{0,200}\\stransition-all\\b",
+      "message": "transition: all (or Tailwind transition-all next to a state-driven size/spacing change) animates layout properties: per-frame layout and surprise jank.",
+      "fix": "Name the properties: transition: opacity 150ms, transform 150ms (Tailwind: transition-[opacity,transform] or transition-colors); animate size with transforms or grid rows.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/components/Card.tsx",
+        "bad": "<div className=\"transition-all duration-300 hover:h-64 hover:shadow-lg\" />",
+        "good": "<div className=\"transition-[transform,box-shadow] duration-300 hover:scale-105 hover:shadow-lg\" />"
+      }
+    },
+    {
+      "id": "keyframes-layout-property",
+      "severity": "low",
+      "files": "\\.(css|scss|less|pcss|vue|svelte|astro)$",
+      "match": "@keyframes\\s+[\\w-]+\\s*\\{\\s*(from|to|\\d+%)[^{}]{0,40}\\{[^{}]{0,200}?(\\{|;)?\\s*(top|left|right|bottom|width|height|margin(-[a-z]+)?|padding(-[a-z]+)?)\\s*:",
+      "message": "Keyframes animate a layout property: the browser recomputes layout every frame, so the animation stutters on phones.",
+      "fix": "Animate translate/scale/opacity instead (FLIP for size changes); for accordions use grid-template-rows 0fr to 1fr.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/styles/drawer.css",
+        "bad": "@keyframes slide-in {\n  from { left: -300px; }\n  to { left: 0; }\n}",
+        "good": "@keyframes slide-in {\n  from { translate: -100% 0; }\n  to { translate: 0 0; }\n}"
+      }
+    },
+    {
+      "id": "infinite-animation-no-reduced-motion",
+      "severity": "low",
+      "files": "\\.(css|scss|less|pcss|vue|svelte|astro)$",
+      "match": "animation(-iteration-count)?\\s*:[^;{}]{0,120}\\binfinite\\b",
+      "unless": "prefers-reduced-motion|spinner|loader|loading|skeleton",
+      "message": "Endless animation with no reduced-motion handling: it keeps moving for users who asked the OS for less motion (WCAG 2.2.2, vestibular risk).",
+      "fix": "Run it only inside @media (prefers-reduced-motion: no-preference), and give long-running motion a pause control.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/styles/hero.css",
+        "bad": ".blob { animation: float 6s ease-in-out infinite; }",
+        "good": "@media (prefers-reduced-motion: no-preference) {\n  .blob { animation: float 6s ease-in-out infinite; }\n}"
+      }
+    },
+    {
+      "id": "gsap-in-effect-without-cleanup",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?)$",
+      "match": "use(Layout)?Effect\\(\\s*\\(\\)\\s*=>\\s*\\{[\\s\\S]{0,400}?(gsap\\.(to|from|fromTo|timeline)\\(|ScrollTrigger\\.create\\()",
+      "unless": "useGSAP|gsap\\.context|\\.revert\\(\\)|\\.kill\\(\\)",
+      "message": "GSAP tweens created in a React effect without cleanup: StrictMode and remounts stack duplicate animations and ScrollTriggers leak.",
+      "fix": "Use useGSAP(() => {...}, { scope }) from @gsap/react, or create them in gsap.context() and return () => ctx.revert().",
+      "see": "libraries-motion-gsap-lottie-rive.md",
+      "examples": {
+        "path": "src/components/Hero.tsx",
+        "bad": "useEffect(() => {\n  gsap.from('.title', { y: 40, opacity: 0 });\n}, []);",
+        "good": "useGSAP(() => {\n  gsap.from('.title', { y: 40, opacity: 0 });\n}, { scope: root });"
+      }
+    },
+    {
+      "id": "gsap-animates-left-top",
+      "severity": "low",
+      "files": "\\.(m?[jt]sx?|vue|svelte)$",
+      "match": "gsap\\.(to|from|fromTo)\\([^;]{0,200}?[{,]\\s*(left|top)\\s*:",
+      "message": "GSAP tween moves an element with left/top: layout runs every frame instead of a compositor transform.",
+      "fix": "Tween x/y (or xPercent/yPercent) instead of left/top; GSAP maps them to transforms.",
+      "see": "libraries-motion-gsap-lottie-rive.md",
+      "examples": {
+        "path": "src/anim/menu.ts",
+        "bad": "gsap.to(panel, { left: 0, duration: 0.3 });",
+        "good": "gsap.to(panel, { x: 0, duration: 0.3 });"
+      }
+    },
+    {
+      "id": "touch-wheel-listener-no-options",
+      "severity": "low",
+      "files": "\\.(m?[jt]sx?|vue|svelte)$",
+      "match": "(?<!\\b(window|document|body))\\.addEventListener\\(\\s*['\"](touchstart|touchmove|wheel)['\"]\\s*,\\s*[\\w.]+\\s*\\)",
+      "message": "Touch/wheel listener without options: on non-document targets it is not passive, so every scroll waits for your handler (scroll jank).",
+      "fix": "Pass { passive: true }; only use { passive: false } when the handler must preventDefault, or use CSS touch-action instead.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/gallery/swipe.ts",
+        "bad": "track.addEventListener('touchmove', onMove);",
+        "good": "track.addEventListener('touchmove', onMove, { passive: true });"
+      }
+    },
+    {
+      "id": "animation-shorthand-resets-timeline",
+      "severity": "medium",
+      "files": "\\.(css|scss|less|pcss|vue|svelte|astro)$",
+      "match": "animation-timeline\\s*:[^;{}]{1,80};[^{}]{0,300}?[;{\\s]animation\\s*:",
+      "message": "animation shorthand comes after animation-timeline and resets it to auto: the scroll-driven animation silently becomes time-based.",
+      "fix": "Write the animation shorthand first, then animation-timeline and animation-range.",
+      "see": "scroll-and-view-transitions.md",
+      "examples": {
+        "path": "src/styles/reveal.css",
+        "bad": ".reveal {\n  animation-timeline: view();\n  animation: fade-in linear both;\n}",
+        "good": ".reveal {\n  animation: fade-in linear both;\n  animation-timeline: view();\n}"
+      }
+    },
+    {
+      "id": "view-transition-unguarded",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|vue|svelte|astro)$",
+      "match": "document\\.startViewTransition\\(",
+      "unless": "!\\s*(\\w+\\.)?document\\.startViewTransition|['\"]startViewTransition['\"]\\s+in\\s+(\\w+\\.)?document|typeof\\s+(\\w+\\.)?document\\.startViewTransition|document\\.startViewTransition\\s*(\\?|&&|\\)\\s*\\{|\\)\\s*return)|if\\s*\\(\\s*(\\w+\\.)?document\\.startViewTransition\\s*\\)",
+      "message": "startViewTransition called without feature detection: browsers without the API throw, so the navigation or update never happens.",
+      "fix": "if (!document.startViewTransition) return update(); also skip it when prefers-reduced-motion is reduce.",
+      "see": "scroll-and-view-transitions.md",
+      "examples": {
+        "path": "src/lib/navigate.ts",
+        "bad": "export function go(update) {\n  document.startViewTransition(update);\n}",
+        "good": "export function go(update) {\n  if (!document.startViewTransition) return update();\n  document.startViewTransition(update);\n}"
+      }
+    },
+    {
+      "id": "animate-presence-conditional",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx)$",
+      "match": "\\{\\s*!?[\\w.?]{1,60}\\s*&&\\s*\\(?\\s*<AnimatePresence\\b|\\?\\s*\\(?\\s*<AnimatePresence\\b[^>]{0,80}>[\\s\\S]{0,400}?</AnimatePresence>\\s*\\)?\\s*:\\s*null",
+      "message": "AnimatePresence is itself rendered conditionally: it unmounts with its child, so exit animations never play.",
+      "fix": "Keep <AnimatePresence> always mounted and put the condition inside it: <AnimatePresence>{open && <motion.div key=\"panel\" exit={{ opacity: 0 }} />}</AnimatePresence>.",
+      "see": "libraries-motion-gsap-lottie-rive.md",
+      "examples": {
+        "path": "src/components/Panel.tsx",
+        "bad": "return <>{open && (<AnimatePresence><motion.div key=\"p\" exit={{ opacity: 0 }} /></AnimatePresence>)}</>;",
+        "good": "return <AnimatePresence>{open && <motion.div key=\"p\" exit={{ opacity: 0 }} />}</AnimatePresence>;"
+      }
+    },
+    {
+      "id": "raf-loop-without-cancel",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|vue|svelte)$",
+      "match": "(?:use(?:Layout)?Effect|onMounted|onMount|\\$effect)\\(\\s*\\(\\)\\s*=>\\s*\\{[\\s\\S]{0,500}?(?:(?:const|let)\\s+(\\w+)\\s*=\\s*(?:\\([^)]*\\)|\\w+)\\s*=>\\s*\\{[^}]{0,300}requestAnimationFrame\\(\\s*\\1\\s*\\)|function\\s+(\\w+)\\s*\\([^)]*\\)\\s*\\{[^}]{0,300}requestAnimationFrame\\(\\s*\\2\\s*\\))",
+      "unless": "cancelAnimationFrame|\\b(cancel+ed|stopped|running|alive|active|mounted|disposed)\\s*=\\s*(true|false)",
+      "message": "requestAnimationFrame loop started on mount with no cancel: it keeps running after unmount, doubles under StrictMode and drains battery.",
+      "fix": "Keep the frame id and call cancelAnimationFrame(id) in the cleanup (onUnmounted/onDestroy); stop when document.hidden.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/components/Ticker.tsx",
+        "bad": "useEffect(() => {\n  const tick = () => { draw(); requestAnimationFrame(tick); };\n  requestAnimationFrame(tick);\n}, []);",
+        "good": "useEffect(() => {\n  let id = 0;\n  const tick = () => { draw(); id = requestAnimationFrame(tick); };\n  id = requestAnimationFrame(tick);\n  return () => cancelAnimationFrame(id);\n}, []);"
+      }
+    }
+  ]
+}

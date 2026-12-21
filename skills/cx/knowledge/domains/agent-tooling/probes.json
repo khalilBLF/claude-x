@@ -1,0 +1,186 @@
+{
+  "domain": "agent-tooling",
+  "probes": [
+    {
+      "id": "mcp-stdio-console-log",
+      "severity": "high",
+      "files": "\\.(m?[jt]s|cjs)$",
+      "when": "StdioServerTransport",
+      "match": "^\\s*console\\.(log|info)\\(",
+      "message": "console.log in a stdio MCP server writes to stdout, which carries the JSON-RPC stream: the client sees garbage or drops the connection.",
+      "fix": "Log with console.error (stderr) or a logger bound to stderr; keep stdout for protocol messages only.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/server.ts",
+        "bad": "const server = new McpServer({ name: 'orders', version: '1.0.0' });\nconsole.log('starting orders server');\nawait server.connect(new StdioServerTransport());",
+        "good": "const server = new McpServer({ name: 'orders', version: '1.0.0' });\nconsole.error('starting orders server');\nawait server.connect(new StdioServerTransport());"
+      }
+    },
+    {
+      "id": "mcp-stdio-python-print",
+      "severity": "high",
+      "files": "\\.py$",
+      "when": "FastMCP\\(|MCPServer\\(|stdio_server\\(|mcp\\.run\\(|\\.run\\(\\s*transport\\s*=\\s*[\"']stdio",
+      "match": "^\\s*print\\((?![^\\n]{0,200}file\\s*=\\s*sys\\.stderr)",
+      "unless": "transport\\s*=\\s*[\"'](streamable-http|http|sse)[\"']",
+      "message": "print() in a Python MCP server goes to stdout and corrupts the stdio protocol stream; tools vanish or the client disconnects.",
+      "fix": "Use logging (handlers default to stderr) or print(..., file=sys.stderr).",
+      "see": "mcp-servers.md",
+      "examples": {
+        "path": "server.py",
+        "bad": "from mcp.server import MCPServer\nserver = MCPServer('orders')\nprint('ready')\nserver.run()",
+        "good": "import sys\nfrom mcp.server import MCPServer\nserver = MCPServer('orders')\nprint('ready', file=sys.stderr)\nserver.run()"
+      }
+    },
+    {
+      "id": "settings-allow-all-bash",
+      "severity": "high",
+      "files": "(^|/)\\.claude/settings(\\.local)?\\.json$",
+      "match": "\"allow\"\\s*:\\s*\\[[^\\]]{0,800}?\"Bash(\\(\\*\\)|\\(\\s*:\\*\\))?\"",
+      "unless": "\"PreToolUse\"",
+      "message": "Allow rule pre-approves every shell command with no PreToolUse guard: any prompt injection can run rm, curl or git push silently.",
+      "fix": "Allow exact families (\"Bash(npm run test *)\", \"Bash(git diff *)\"); if Bash must be open, add a PreToolUse hook that rejects dangerous commands, and the sandbox.",
+      "see": "settings-permissions.md",
+      "examples": {
+        "path": ".claude/settings.json",
+        "bad": "{ \"permissions\": { \"allow\": [\"Read\", \"Bash\"] } }",
+        "good": "{ \"permissions\": { \"allow\": [\"Read\", \"Bash(npm run test *)\", \"Bash(git diff *)\"] } }"
+      }
+    },
+    {
+      "id": "settings-single-slash-absolute",
+      "severity": "medium",
+      "files": "(^|/)\\.claude/settings(\\.local)?\\.json$|(^|/)managed-settings\\.json$",
+      "match": "\"(Read|Edit)\\(/(Users|home|etc|var|root|opt)/",
+      "message": "A single leading slash anchors at the settings source, not the filesystem root: this rule never protects the absolute path it names.",
+      "fix": "Write absolute paths with a double slash (Read(//home/me/.ssh/**)) or home-relative (Read(~/.ssh/**)).",
+      "see": "settings-permissions.md",
+      "examples": {
+        "path": ".claude/settings.json",
+        "bad": "{ \"permissions\": { \"deny\": [\"Read(/home/me/.ssh/**)\"] } }",
+        "good": "{ \"permissions\": { \"deny\": [\"Read(//home/me/.ssh/**)\", \"Read(~/.aws/**)\"] } }"
+      }
+    },
+    {
+      "id": "settings-write-grep-path-rule",
+      "severity": "medium",
+      "files": "(^|/)\\.claude/settings(\\.local)?\\.json$|(^|/)managed-settings\\.json$",
+      "match": "\"(Write|Grep|Glob|MultiEdit|NotebookEdit)\\((?!\\*\\))[^)\"]{1,200}\\)\"",
+      "message": "Write/Grep/Glob path rules are accepted but never matched: the path you meant to protect stays readable or writable.",
+      "fix": "Use Edit(path) to cover Write/NotebookEdit and Read(path) to cover Grep/Glob.",
+      "see": "settings-permissions.md",
+      "examples": {
+        "path": ".claude/settings.json",
+        "bad": "{ \"permissions\": { \"deny\": [\"Write(./migrations/**)\", \"Grep(./secrets/**)\"] } }",
+        "good": "{ \"permissions\": { \"deny\": [\"Edit(./migrations/**)\", \"Read(./secrets/**)\"] } }"
+      }
+    },
+    {
+      "id": "hook-relative-command-path",
+      "severity": "medium",
+      "files": "(^|/)\\.claude/settings(\\.local)?\\.json$|(^|/)hooks/hooks\\.json$",
+      "when": "\"hooks\"",
+      "match": "\"command\"\\s*:\\s*\"(\\./|\\.claude/|hooks/|scripts/)",
+      "message": "Hook command uses a path relative to the cwd: after a cd or from a subdirectory the script is not found and the hook silently does nothing.",
+      "fix": "Use \\\"$CLAUDE_PROJECT_DIR\\\"/.claude/hooks/x.sh in settings, ${CLAUDE_PLUGIN_ROOT}/hooks/x.sh in plugins, quoted.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": ".claude/settings.json",
+        "bad": "{ \"hooks\": { \"PreToolUse\": [ { \"matcher\": \"Bash\", \"hooks\": [ { \"type\": \"command\", \"command\": \".claude/hooks/guard.sh\" } ] } ] } }",
+        "good": "{ \"hooks\": { \"PreToolUse\": [ { \"matcher\": \"Bash\", \"hooks\": [ { \"type\": \"command\", \"command\": \"\\\"$CLAUDE_PROJECT_DIR\\\"/.claude/hooks/guard.sh\" } ] } ] } }"
+      }
+    },
+    {
+      "id": "hook-exit-1-to-block",
+      "severity": "high",
+      "files": "(^|/)(\\.claude/)?hooks/[^/]+\\.(sh|bash|py|m?js)$",
+      "when": "tool_input",
+      "match": "(^|[\\s;|&{])exit 1\\b|sys\\.exit\\(1\\)|process\\.exit\\(1\\)",
+      "unless": "exit 2\\b|sys\\.exit\\(2\\)|process\\.exit\\(2\\)|permissionDecision|\"decision\"",
+      "message": "Hook signals a block with exit 1, which Claude Code treats as a non-blocking error: the tool call goes through anyway.",
+      "fix": "Exit 2 with the reason on stderr, or print hookSpecificOutput.permissionDecision \"deny\" and exit 0; add onFailure \"block\" for safety hooks.",
+      "see": "claude-code-extensions.md",
+      "examples": {
+        "path": ".claude/hooks/guard.sh",
+        "bad": "#!/bin/bash\ncmd=$(jq -r '.tool_input.command')\ncase \"$cmd\" in *\"rm -rf\"*) echo 'blocked' >&2; exit 1;; esac\nexit 0",
+        "good": "#!/bin/bash\ncmd=$(jq -r '.tool_input.command')\ncase \"$cmd\" in *\"rm -rf\"*) echo 'blocked' >&2; exit 2;; esac\nexit 0"
+      }
+    },
+    {
+      "id": "hook-decision-top-level",
+      "severity": "medium",
+      "files": "(^|/)(\\.claude/)?hooks/[^/]+\\.(sh|bash|py|m?js)$",
+      "match": "[\"']?permissionDecision[\"']?\\s*[:=]",
+      "unless": "hookSpecificOutput",
+      "message": "permissionDecision printed at the top level of the hook JSON is ignored without error, so the deny or allow never applies.",
+      "fix": "Wrap it: {\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": \"...\"}}.",
+      "see": "claude-code-extensions.md",
+      "examples": {
+        "path": "hooks/guard.py",
+        "bad": "import json, sys\nprint(json.dumps({\"permissionDecision\": \"deny\", \"permissionDecisionReason\": \"no\"}))",
+        "good": "import json, sys\nprint(json.dumps({\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": \"no\"}}))"
+      }
+    },
+    {
+      "id": "mcp-json-literal-token",
+      "severity": "high",
+      "files": "(^|/)\\.mcp\\.json$",
+      "tests": true,
+      "flags": "i",
+      "match": "\"(authorization|x-api-key|api[_-]?key|[a-z_]*token)\"\\s*:\\s*\"(bearer\\s+)?(?![^\"]{0,4}\\$\\{)[A-Za-z0-9_.\\-]{20,}\"",
+      "message": "A literal credential sits in .mcp.json, which is committed for project scope: everyone with the repo can use the account.",
+      "fix": "Reference an env var (\"Bearer ${ORDERS_TOKEN}\") or a plugin userConfig with sensitive: true; rotate the leaked token.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": ".mcp.json",
+        "bad": "{ \"mcpServers\": { \"orders\": { \"type\": \"http\", \"url\": \"https://example.com/mcp\", \"headers\": { \"Authorization\": \"Bearer abcdefghijklmnopqrstuvwxyz012345\" } } } }",
+        "good": "{ \"mcpServers\": { \"orders\": { \"type\": \"http\", \"url\": \"https://example.com/mcp\", \"headers\": { \"Authorization\": \"Bearer ${ORDERS_TOKEN}\" } } } }"
+      }
+    },
+    {
+      "id": "skill-allowed-tools-any-bash",
+      "severity": "high",
+      "files": "(^|/)SKILL\\.md$|(^|/)\\.claude/(commands|agents)/[^/]+\\.md$",
+      "match": "^allowed-tools:[^\\n]{0,300}Bash\\((\\*|\\s*:\\*)\\)",
+      "message": "allowed-tools grants Bash(*): while the skill is active every shell command runs without a prompt.",
+      "fix": "List exact command families (Bash(git log *) Bash(git tag *)) or the bundled script path.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": ".claude/skills/release/SKILL.md",
+        "bad": "---\nname: release\ndescription: Draft release notes.\nallowed-tools: Read Bash(*)\n---",
+        "good": "---\nname: release\ndescription: Draft release notes.\nallowed-tools: Read Bash(git log *) Bash(git tag *)\n---"
+      }
+    },
+    {
+      "id": "stop-hook-no-active-guard",
+      "severity": "medium",
+      "files": "(^|/)[^/]*stop[^/]*\\.(sh|bash|py|m?js|cjs|ts)$",
+      "when": "hook|Stop",
+      "match": "\"decision\"\\s*:\\s*\"block\"|decision['\"]?\\s*[:=]\\s*['\"]block['\"]",
+      "unless": "stop_hook_active",
+      "message": "Stop hook blocks the stop without checking stop_hook_active: Claude loops until the 8-block cap, burning turns and tokens.",
+      "fix": "Read stop_hook_active from stdin JSON and exit 0 without a decision when it is true; block only on the first stop.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": ".claude/hooks/on-stop.sh",
+        "bad": "#!/bin/bash\n# Stop hook: keep going until tests pass\ninput=$(cat)\nnpm test >/dev/null 2>&1 || { echo '{\"decision\": \"block\", \"reason\": \"tests fail\"}'; exit 0; }\nexit 0",
+        "good": "#!/bin/bash\n# Stop hook: keep going until tests pass\ninput=$(cat)\n[ \"$(jq -r '.stop_hook_active' <<<\"$input\")\" = true ] && exit 0\nnpm test >/dev/null 2>&1 || { echo '{\"decision\": \"block\", \"reason\": \"tests fail\"}'; exit 0; }\nexit 0"
+      }
+    },
+    {
+      "id": "claude-action-beta-inputs",
+      "severity": "medium",
+      "files": "(^|/)\\.github/workflows/[^/]+\\.ya?ml$",
+      "when": "claude-code-action",
+      "match": "anthropics/claude-code-action@beta\\b|^[ \\t]+(direct_prompt|custom_instructions|max_turns)[ \\t]*:",
+      "message": "claude-code-action workflow uses @beta or its removed inputs (direct_prompt, mode, max_turns, custom_instructions): ignored or rejected on @v1.",
+      "fix": "Use anthropics/claude-code-action@v1; direct_prompt -> prompt; drop mode; max_turns/model -> claude_args; custom_instructions -> --append-system-prompt.",
+      "see": "headless-ci-automation.md",
+      "examples": {
+        "path": ".github/workflows/claude.yml",
+        "bad": "jobs:\n  review:\n    steps:\n      - uses: anthropics/claude-code-action@v1\n        with:\n          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}\n          direct_prompt: Review this PR\n          max_turns: 5\n",
+        "good": "jobs:\n  review:\n    steps:\n      - uses: anthropics/claude-code-action@v1\n        with:\n          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}\n          prompt: Review this PR\n          claude_args: --max-turns 5\n"
+      }
+    }
+  ]
+}

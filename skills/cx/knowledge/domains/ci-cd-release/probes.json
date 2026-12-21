@@ -1,0 +1,169 @@
+{
+  "domain": "ci-cd-release",
+  "probes": [
+    {
+      "id": "gha-job-no-timeout",
+      "severity": "low",
+      "files": "(^|/)\\.github/workflows/[^/]+\\.ya?ml$",
+      "when": "^[ \\t]*(?:-[ \\t]+)?run:[^\\n]*\\b(?:test|build|install|e2e|deploy|make|cargo|pytest|gradle|mvn|docker|playwright|cypress|go[ \\t]+test|tox|nox)\\b|^[ \\t]*(?:-[ \\t]+)?run:[ \\t]*[|>]",
+      "match": "^jobs:[ \\t]*$",
+      "unless": "\\btimeout-minutes:|^[ \\t]+uses:[ \\t]*[\\w.-]+/[\\w.-]+/\\.github/workflows/|^[ \\t]+uses:[ \\t]*\\./\\.github/workflows/",
+      "message": "No job sets timeout-minutes: a hung test, deploy or prompt waits the 360-minute default, burning runner minutes and blocking queues.",
+      "fix": "Add timeout-minutes to every job (about 2-3x its normal duration, e.g. 15 for tests, 30 for deploys).",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": ".github/workflows/ci.yml",
+        "bad": "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm test",
+        "good": "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    timeout-minutes: 15\n    steps:\n      - run: npm test"
+      }
+    },
+    {
+      "id": "gha-deploy-cancel-in-progress",
+      "severity": "medium",
+      "files": "(^|/)\\.github/workflows/[^/]+\\.ya?ml$",
+      "when": "^[ \\t]*environment:[ \\t]*(?:\\{[^}\\n]*name:[ \\t]*)?[\"']?(?:prod|production|staging|live)\\b|^[ \\t]*environment:[ \\t]*\\n[ \\t]+name:[ \\t]*[\"']?(?:prod|production|staging|live)\\b",
+      "match": "\\bcancel-in-progress:[ \\t]*true\\b",
+      "message": "A deploy workflow cancels in-progress runs: a newer push can kill a deploy halfway (half-rolled pods, half-applied migration).",
+      "fix": "Give deploys their own concurrency group per environment with cancel-in-progress: false (and queue: max); cancel only PR CI runs.",
+      "see": "github-actions-advanced.md",
+      "examples": {
+        "path": ".github/workflows/deploy.yml",
+        "bad": "on:\n  push:\n    branches: [main]\nconcurrency:\n  group: deploy\n  cancel-in-progress: true\njobs:\n  deploy:\n    environment: production\n    runs-on: ubuntu-latest",
+        "good": "on:\n  push:\n    branches: [main]\nconcurrency:\n  group: deploy-production\n  cancel-in-progress: false\njobs:\n  deploy:\n    environment: production\n    runs-on: ubuntu-latest"
+      }
+    },
+    {
+      "id": "gha-deploy-no-concurrency",
+      "severity": "medium",
+      "files": "(^|/)\\.github/workflows/[^/]+\\.ya?ml$",
+      "when": "^[ \\t]*environment:[ \\t]*(?:\\{[^}\\n]*name:[ \\t]*)?[\"']?(?:prod|production|live)\\b|^[ \\t]*environment:[ \\t]*\\n[ \\t]+name:[ \\t]*[\"']?(?:prod|production|live)\\b",
+      "match": "^jobs:[ \\t]*$",
+      "unless": "^[ \\t]*concurrency:",
+      "message": "Production deploy workflow has no concurrency group: two pushes deploy in parallel and an older build can finish last and win.",
+      "fix": "Add concurrency: { group: deploy-production, cancel-in-progress: false, queue: max } so deploys run one at a time, in order.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": ".github/workflows/release.yml",
+        "bad": "on:\n  push:\n    branches: [main]\njobs:\n  deploy:\n    environment: production\n    runs-on: ubuntu-latest",
+        "good": "on:\n  push:\n    branches: [main]\nconcurrency:\n  group: deploy-production\n  cancel-in-progress: false\njobs:\n  deploy:\n    environment: production\n    runs-on: ubuntu-latest"
+      }
+    },
+    {
+      "id": "gha-cache-key-without-lockfile-hash",
+      "severity": "low",
+      "files": "(^|/)\\.github/(workflows/[^/]+|actions/[^/]+/action)\\.ya?ml$",
+      "match": "^[ \\t]*(?:-[ \\t]+)?uses:[ \\t]*actions/cache(?:/save|/restore)?@[^\\n]*(?=(?:\\n[ \\t][^\\n]{0,200}){0,10}?\\n[ \\t]+path:[ \\t]*[|>]?[^\\n]{0,200}(?:\\n[ \\t]{1,40}[^\\n:]{0,200}){0,4}?(?:node_modules|\\.npm\\b|pnpm-store|\\.pnpm|\\.cache/pip|/pip\\b|\\.m2\\b|\\.gradle|go/pkg/mod|go-build|\\.cargo|\\.venv|vendor/bundle|\\.yarn|\\.cache/uv))(?=(?:\\n[ \\t][^\\n]{0,200}){0,10}?\\n[ \\t]+key:[ \\t]*(?![ \\t|>])(?![^\\n]*(?:hashFiles|steps\\.|needs\\.|env\\.|inputs\\.))[^\\n]+)",
+      "message": "Cache key has no lockfile hash: it either never hits (keyed on the commit) or restores stale dependencies after the lockfile changes.",
+      "fix": "Key on OS + tool version + hashFiles('<lockfile>'), with restore-keys on the prefix; or use the setup-* action's built-in cache.",
+      "see": "github-actions-advanced.md",
+      "examples": {
+        "path": ".github/workflows/ci.yml",
+        "bad": "    steps:\n      - uses: actions/cache@v4\n        with:\n          path: ~/.cache/pip\n          key: pip-${{ github.sha }}",
+        "good": "    steps:\n      - uses: actions/cache@v4\n        with:\n          path: ~/.cache/pip\n          key: ${{ runner.os }}-pip-py3.13-${{ hashFiles('**/requirements*.txt') }}\n          restore-keys: ${{ runner.os }}-pip-py3.13-"
+      }
+    },
+    {
+      "id": "gha-concurrency-group-too-broad",
+      "severity": "medium",
+      "files": "(^|/)\\.github/workflows/[^/]+\\.ya?ml$",
+      "when": "cancel-in-progress:[ \\t]*true\\b",
+      "match": "^[ \\t]*group:[ \\t]*[\"']?\\$\\{\\{\\s*github\\.workflow\\s*\\}\\}[\"']?[ \\t]*$",
+      "message": "Concurrency group is the workflow name alone with cancel-in-progress: runs on different PRs and on main cancel each other, so checks never finish.",
+      "fix": "Key the group per ref: group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}; keep cancel-in-progress for PRs only.",
+      "see": "github-actions-advanced.md",
+      "examples": {
+        "path": ".github/workflows/ci.yml",
+        "bad": "on: [push, pull_request]\nconcurrency:\n  group: ${{ github.workflow }}\n  cancel-in-progress: true\njobs: {}",
+        "good": "on: [push, pull_request]\nconcurrency:\n  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}\n  cancel-in-progress: true\njobs: {}"
+      }
+    },
+    {
+      "id": "gha-continue-on-error-true",
+      "severity": "low",
+      "files": "(^|/)\\.github/workflows/[^/]+\\.ya?ml$",
+      "match": "^[^\\n]*\\b(?:test|tests|lint|security[ -]scan|audit|vet|e2e|codeql|trivy|snyk|semgrep|typecheck|coverage)\\b[^\\n]*\\n(?:(?![ \\t]*-[ \\t])[^\\n]{0,200}\\n){0,6}?[ \\t]*continue-on-error:[ \\t]*true\\b|^[ \\t]*continue-on-error:[ \\t]*true\\b(?=(?:\\n(?![ \\t]*-[ \\t])[^\\n]{0,200}){0,6}?\\b(?:test|tests|lint|security[ -]scan|audit|vet|e2e|codeql|trivy|snyk|semgrep|typecheck|coverage)\\b)",
+      "unless": "matrix\\.experimental|experimental:",
+      "message": "continue-on-error: true on a test, lint or scan step/job turns failures green: broken checks stop gating merges and nobody notices.",
+      "fix": "Remove it; for allowed-to-fail matrix legs use continue-on-error: ${{ matrix.experimental }}; quarantine flaky tests with an owner instead.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": ".github/workflows/ci.yml",
+        "bad": "    steps:\n      - run: npm test\n        continue-on-error: true",
+        "good": "    steps:\n      - run: npm test"
+      }
+    },
+    {
+      "id": "gha-removed-action-major",
+      "severity": "medium",
+      "files": "(^|/)\\.github/(workflows/[^/]+|actions/[^/]+/action)\\.ya?ml$",
+      "match": "uses:[ \\t]*[\"']?actions/(?:upload-artifact|download-artifact)@v[123]\\b|uses:[ \\t]*[\"']?actions/cache(?:/save|/restore)?@v[12]\\b",
+      "message": "Action major that GitHub shut down in early 2025 (artifact v1-v3, cache v1-v2): the job fails at that step.",
+      "fix": "Upgrade to actions/upload-artifact and download-artifact v4+ (unique names per upload, merge-multiple on download) and actions/cache v4+, pinned by SHA.",
+      "see": "github-actions-advanced.md",
+      "examples": {
+        "path": ".github/workflows/ci.yml",
+        "bad": "    steps:\n      - uses: actions/upload-artifact@v3\n        with:\n          name: report\n          path: report/",
+        "good": "    steps:\n      - uses: actions/upload-artifact@0123456789abcdef0123456789abcdef01234567 # v4.6.2\n        with:\n          name: report\n          path: report/"
+      }
+    },
+    {
+      "id": "gitlab-include-floating-ref",
+      "severity": "medium",
+      "files": "(^|/)(\\.gitlab-ci\\.ya?ml|\\.gitlab/ci/[^/]+\\.ya?ml)$",
+      "match": "^[ \\t]*(?:-[ \\t]+)?component:[ \\t]*[\"']?\\S+@(?:~latest|main|master|develop|HEAD)\\b|^[ \\t]*(?:-[ \\t]+)?remote:[ \\t]*[\"']?https?://(?![^\\n]*[0-9a-f]{40})\\S+",
+      "message": "Pipeline includes a component at ~latest/a branch or a remote URL: upstream edits change what runs with your CI variables and tokens.",
+      "fix": "Pin components to a full version or commit SHA (component@2.3.1) and update them via reviewed MRs; vendor or SHA-pin remote includes.",
+      "see": "gitlab-ci-advanced.md",
+      "examples": {
+        "path": ".gitlab-ci.yml",
+        "bad": "include:\n  - component: $CI_SERVER_FQDN/platform/ci/node-test@~latest",
+        "good": "include:\n  - component: $CI_SERVER_FQDN/platform/ci/node-test@2.3.1"
+      }
+    },
+    {
+      "id": "gha-personal-access-token",
+      "severity": "medium",
+      "files": "(^|/)\\.github/(workflows/[^/]+|actions/[^/]+/action)\\.ya?ml$",
+      "match": "\\$\\{\\{\\s*secrets\\.(?:GH_PAT|PAT|PERSONAL_ACCESS_TOKEN|GITHUB_PAT|BOT_PAT|RELEASE_PAT|ADMIN_PAT)\\s*\\}\\}",
+      "message": "Workflow uses a personal access token: it acts as a person, reaches every repo they can, and lives until someone revokes it.",
+      "fix": "Use GITHUB_TOKEN with job permissions, or a GitHub App token (actions/create-github-app-token) scoped to the needed repos and permissions.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": ".github/workflows/release.yml",
+        "bad": "    steps:\n      - uses: actions/checkout@v5\n        with:\n          token: ${{ secrets.GH_PAT }}",
+        "good": "    steps:\n      - id: app\n        uses: actions/create-github-app-token@v2\n        with:\n          app-id: ${{ vars.RELEASE_APP_ID }}\n          private-key: ${{ secrets.RELEASE_APP_KEY }}\n      - uses: actions/checkout@v5\n        with:\n          token: ${{ steps.app.outputs.token }}"
+      }
+    },
+    {
+      "id": "release-shallow-checkout",
+      "severity": "medium",
+      "files": "(^|/)\\.github/workflows/[^/]+\\.ya?ml$",
+      "when": "\\bsemantic-release\\b|goreleaser/goreleaser-action|\\bgoreleaser[ \\t]+release\\b",
+      "match": "^[ \\t]*(?:-[ \\t]+)?uses:[ \\t]*[\"']?actions/checkout@",
+      "unless": "fetch-depth:[ \\t]*[\"']?0\\b",
+      "message": "History-based release tool on a shallow checkout (depth 1): it cannot see tags or commits, so it skips the release or computes the wrong version.",
+      "fix": "Check out with fetch-depth: 0 (full history and tags) in the release job; keep persist-credentials: false unless the tool pushes with that token.",
+      "see": "release-versioning.md",
+      "examples": {
+        "path": ".github/workflows/release.yml",
+        "bad": "jobs:\n  release:\n    steps:\n      - uses: actions/checkout@v5\n      - run: npx semantic-release",
+        "good": "jobs:\n  release:\n    steps:\n      - uses: actions/checkout@v5\n        with:\n          fetch-depth: 0\n      - run: npx semantic-release"
+      }
+    },
+    {
+      "id": "gitlab-deploy-no-resource-group",
+      "severity": "medium",
+      "files": "(^|/)(\\.gitlab-ci\\.ya?ml|\\.gitlab/ci/[^/]+\\.ya?ml)$",
+      "match": "^[ \\t]+environment:[ \\t]*(?:\\n[ \\t]+name:[ \\t]*)?[\"']?(?:prod|production|live)[\"']?[ \\t]*$",
+      "unless": "\\bresource_group:",
+      "message": "GitLab production deploy job without resource_group: two pipelines can deploy at once and an older one can finish last.",
+      "fix": "Add resource_group: production (process_mode oldest_first or newest_ready_first) so deploys to one environment run one at a time.",
+      "see": "gitlab-ci-advanced.md",
+      "examples": {
+        "path": ".gitlab-ci.yml",
+        "bad": "deploy:\n  stage: deploy\n  script: ./deploy.sh\n  environment:\n    name: production",
+        "good": "deploy:\n  stage: deploy\n  script: ./deploy.sh\n  resource_group: production\n  environment:\n    name: production"
+      }
+    }
+  ]
+}

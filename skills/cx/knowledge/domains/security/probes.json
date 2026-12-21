@@ -1,0 +1,185 @@
+{
+  "domain": "security",
+  "probes": [
+    {
+      "id": "jwt-verification-disabled",
+      "severity": "high",
+      "files": "\\.(m?[jt]s|py|go)$",
+      "match": "verify_signature['\"]?\\s*:\\s*False|algorithms\\s*[:=]\\s*\\[[^\\]]{0,60}['\"]none['\"]|ignoreExpiration\\s*:\\s*true|jwt\\.decode\\([^)]{0,200}verify\\s*=\\s*False|ParseUnverified\\(",
+      "message": "JWT accepted without full verification (signature, alg none, or expiry off): anyone can forge or replay tokens and become any user.",
+      "fix": "Verify with a pinned algorithm list and key, keep exp checks, and validate iss and aud; use unverified decode only for non-security display.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "app/auth/deps.py",
+        "bad": "claims = jwt.decode(token, options={\"verify_signature\": False})",
+        "good": "claims = jwt.decode(token, key, algorithms=[\"RS256\"], audience=\"api\", issuer=ISSUER)"
+      }
+    },
+    {
+      "id": "shell-command-from-string",
+      "severity": "high",
+      "files": "\\.(m?[jt]s|py)$",
+      "match": "(?:\\b(?:child_process|childProcess|cp|shell)\\.|(?<![.\\w]))(exec|execSync)\\(\\s*(`[^`]{0,300}\\$\\{(?![A-Z][A-Z0-9_]*\\})|['\"][^'\"\\n]{0,200}['\"]\\s*\\+)|subprocess\\.\\w+\\(\\s*(f[\"']|[\"'][^\"'\\n]{0,200}[\"']\\s*(%|\\+|\\.format))[^\\n]{0,200}shell\\s*=\\s*True|os\\.(system|popen)\\(\\s*(f[\"']|[\"'][^\"'\\n]{0,200}[\"']\\s*(%|\\+|\\.format))",
+      "message": "Shell command built from a string with interpolated values: a filename or parameter containing ; or $( ) runs attacker commands on the server.",
+      "fix": "Call the program with an argument array and no shell (execFile/spawn, subprocess.run([...])); validate values against an allowlist.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/media/thumb.ts",
+        "bad": "await exec(`convert ${upload.path} -resize 200x200 ${out}`);",
+        "good": "await execFile('convert', [upload.path, '-resize', '200x200', out]);"
+      }
+    },
+    {
+      "id": "unsafe-deserialization-python",
+      "severity": "high",
+      "files": "\\.py$",
+      "match": "\\b(pickle|cPickle|dill)\\.loads?\\(\\s*(?:base64\\.\\w*decode\\(\\s*)?(?:request|req|body|data|payload|msg|message|raw|blob|cookie|token|r\\.content|resp)\\b|\\bjsonpickle\\.decode\\(|\\bshelve\\.open\\(\\s*(?:request|upload|path_from|user)",
+      "message": "pickle/dill/jsonpickle on bytes from a request, cookie or message runs attacker code while parsing (full server takeover).",
+      "fix": "Use JSON or a schema format for anything crossing a trust boundary; if you must pickle between your own services, HMAC-sign and verify before loading.",
+      "see": "framework-boundaries.md",
+      "examples": {
+        "path": "app/session/store.py",
+        "bad": "state = pickle.loads(base64.b64decode(request.cookies[\"state\"]))",
+        "good": "state = json.loads(signer.unsign(request.cookies[\"state\"]))"
+      }
+    },
+    {
+      "id": "weak-password-hash",
+      "severity": "high",
+      "files": "\\.(m?[jt]s|py|php|rb|go)$",
+      "flags": "i",
+      "match": "hashlib\\.(md5|sha1|sha256|sha512)\\([^)]{0,60}(passw|\\bpwd\\b)|createHash\\(\\s*['\"](md5|sha1|sha256|sha512)['\"]\\s*\\)\\s*\\.update\\(\\s*[\\w.]*(passw|pwd\\b)|\\b(md5|sha1)\\(\\s*\\$?[\\w.]*(passw|pwd\\b)",
+      "message": "Password hashed with a fast digest (MD5/SHA-*): leaked hashes are cracked at billions of guesses per second.",
+      "fix": "Use argon2id (m>=19 MiB, t=2) or bcrypt cost>=10 via a maintained library; rehash on next login to migrate old hashes.",
+      "see": "MODULE.md#defaults",
+      "examples": {
+        "path": "src/auth/register.ts",
+        "bad": "const hash = createHash('sha256').update(password).digest('hex');",
+        "good": "const hash = await argon2.hash(password, { type: argon2.argon2id });"
+      },
+      "unless": "class\\s+\\w+PasswordHasher\\b|htpasswd|\\{SHA\\}"
+    },
+    {
+      "id": "insecure-random-secret",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|py)$",
+      "flags": "i",
+      "match": "\\b\\w*(token|secret|otp|nonce|salt|apikey|api_key|reset_?code|invite_?code|password)\\w*\\s*[:=][^;\\n]{0,80}(Math\\.random\\(|\\brandom\\.(random|randint|choice|choices|getrandbits)\\()",
+      "message": "Security token or code generated with a non-cryptographic RNG: outputs are predictable, so reset links, OTPs or API keys can be guessed.",
+      "fix": "Use crypto.randomBytes / crypto.randomInt / crypto.getRandomValues, or Python secrets.token_urlsafe / secrets.randbelow (>= 128 bits for tokens).",
+      "see": "MODULE.md#defaults",
+      "examples": {
+        "path": "src/auth/reset.ts",
+        "bad": "const resetToken = Math.random().toString(36).slice(2);",
+        "good": "const resetToken = crypto.randomBytes(32).toString('base64url');"
+      }
+    },
+    {
+      "id": "tls-verification-disabled",
+      "severity": "high",
+      "files": "^(?!(?:.*/)?(?:docker-)?compose[.-](?:dev|local|test)\\w*\\.ya?ml$).*\\.(m?[jt]s|py|go|ya?ml|env\\.example)$",
+      "match": "rejectUnauthorized\\s*:\\s*false|NODE_TLS_REJECT_UNAUTHORIZED['\"]?\\s*[:=]\\s*['\"]?0|\\brequests\\.\\w+\\([^)]{0,300}verify\\s*=\\s*False|InsecureSkipVerify\\s*:\\s*true|ssl\\._create_unverified_context|(verify_mode|cert_reqs)\\s*=\\s*(ssl\\.)?CERT_NONE\\b|check_hostname\\s*=\\s*False",
+      "message": "TLS certificate verification turned off: anyone on the network path can read and alter the traffic, including credentials.",
+      "fix": "Keep verification on; trust a private CA explicitly (ca option, NODE_EXTRA_CA_CERTS, verify='/path/ca.pem', RootCAs) instead of disabling checks.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/db/client.ts",
+        "bad": "const pool = new Pool({ connectionString, ssl: { rejectUnauthorized: false } });",
+        "good": "const pool = new Pool({ connectionString, ssl: { ca: fs.readFileSync(process.env.PG_CA_PATH) } });"
+      },
+      "unless": "\\bssl_insecure\\b|\\ballow_insecure\\b"
+    },
+    {
+      "id": "path-from-request",
+      "severity": "high",
+      "files": "\\.(m?[jt]s|py)$",
+      "match": "(sendFile|download|createReadStream|readFile|readFileSync|unlink|send_file|send_from_directory|open|FileResponse)\\(\\s*(path\\.join|path\\.resolve|os\\.path\\.join)\\([^)]{0,120}(req|request)\\.(params|query|body|args|form|GET|POST|path_params|query_params)",
+      "unless": "startsWith\\(|is_relative_to|commonpath|safe_join|realpath",
+      "message": "File path built from request input without a containment check: ../ or an absolute path reads or deletes any file the process can reach.",
+      "fix": "Resolve the full path and require it to start with base + separator (Python: Path.resolve().is_relative_to(base)); or map ids to stored names.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "src/routes/files.ts",
+        "bad": "router.get('/files/:name', (req, res) => res.sendFile(path.join(UPLOADS, req.params.name)));",
+        "good": "router.get('/files/:name', (req, res) => {\n  const p = path.resolve(UPLOADS, req.params.name);\n  if (!p.startsWith(UPLOADS + path.sep)) return res.sendStatus(404);\n  res.sendFile(p);\n});"
+      }
+    },
+    {
+      "id": "archive-extraction-path-escape",
+      "severity": "high",
+      "files": "\\.(py|java|kt|m?[jt]s|go)$",
+      "when": "tarfile|ZipEntry|ArchiveEntry|JarEntry|ZipInputStream|archive/zip|archive/tar|yauzl|adm-zip|jszip|unzipper|tar-stream|require\\(['\"]tar['\"]\\)|from ['\"]tar['\"]",
+      "match": "(\\btar\\w*\\.|tarfile\\.open\\([^\\n]{0,200}\\)\\.)extractall\\((?![^)]{0,200}filter\\s*=)|new\\s+File\\(\\s*\\w+\\s*,\\s*(\\w+\\.getName\\(\\)|entryName)\\s*\\)|\\.resolve\\(\\s*\\w*[eE]ntry\\w*\\.getName\\(\\)\\s*\\)|path\\.(join|resolve)\\([^)\\n]{0,80}\\b(entry|file|header|zipEntry)\\.(path|fileName|entryName)\\b|filepath\\.Join\\([^)\\n]{0,80}\\b(f|file|hdr|header|entry|zf)\\.Name\\b",
+      "unless": "startsWith\\(|getCanonicalPath|toRealPath|HasPrefix|IsLocal|OpenInRoot|isPathInside|is_relative_to|commonpath|path\\.relative\\(",
+      "message": "Archive entry name joined to the output dir without a containment check (zip/tar slip): ../ or absolute entries overwrite files outside it.",
+      "fix": "Resolve dest+entry, require it to stay under dest (normalize().startsWith, filepath.IsLocal/os.Root, filter='data'); reject links; cap entry count and total size.",
+      "see": "vuln-classes-review.md",
+      "examples": {
+        "path": "src/main/java/acme/ImportService.java",
+        "bad": "ZipEntry entry;\nwhile ((entry = zin.getNextEntry()) != null) {\n  File out = new File(destDir, entry.getName());\n  Files.copy(zin, out.toPath());\n}",
+        "good": "ZipEntry entry;\nwhile ((entry = zin.getNextEntry()) != null) {\n  Path out = destDir.toPath().resolve(entry.getName()).normalize();\n  if (!out.startsWith(destDir.toPath())) throw new IOException(\"bad entry\");\n  Files.copy(zin, out);\n}"
+      }
+    },
+    {
+      "id": "xxe-java-parser-defaults",
+      "severity": "high",
+      "files": "\\.(java|kt)$",
+      "match": "\\b(DocumentBuilderFactory|SAXParserFactory|XMLInputFactory)\\.(newInstance|newFactory|newDefaultInstance)\\(",
+      "unless": "disallow-doctype-decl|FEATURE_SECURE_PROCESSING|SUPPORT_DTD|ACCESS_EXTERNAL_DTD|ACCESS_EXTERNAL_STYLESHEET|ACCESS_EXTERNAL_SCHEMA|external-general-entities|setExpandEntityReferences\\(\\s*false",
+      "message": "Java XML parser built with defaults: DTDs and external entities are processed, so uploaded XML can read local files or reach internal hosts (XXE).",
+      "fix": "Set disallow-doctype-decl to true (or SUPPORT_DTD false for StAX) and empty ACCESS_EXTERNAL_DTD/SCHEMA before parsing untrusted XML.",
+      "see": "vuln-classes-review.md",
+      "examples": {
+        "path": "src/main/java/acme/InvoiceImport.java",
+        "bad": "DocumentBuilderFactory f = DocumentBuilderFactory.newInstance();\nDocument doc = f.newDocumentBuilder().parse(upload.getInputStream());",
+        "good": "DocumentBuilderFactory f = DocumentBuilderFactory.newInstance();\nf.setFeature(\"http://apache.org/xml/features/disallow-doctype-decl\", true);\nDocument doc = f.newDocumentBuilder().parse(upload.getInputStream());"
+      }
+    },
+    {
+      "id": "ssrf-request-url-fetch",
+      "severity": "high",
+      "files": "\\.(m?[jt]s|py)$",
+      "match": "\\b(fetch|axios\\.(get|post|request)|axios|got|needle|requests\\.(get|post|head|request)|httpx\\.(get|post|stream)|urlopen)\\(\\s*(req|request)\\.(body|query|params|args|form|GET|POST|json)\\b",
+      "unless": "isAllowedUrl|isSafeUrl|assertPublicUrl|[Ss]srf|allowlist|allowedHosts|ALLOWED_HOSTS|isPrivate|ipaddr|validate_url|safe_url|is_global",
+      "message": "Server fetches a URL taken straight from the request: attackers point it at cloud metadata, localhost admin ports or internal services (SSRF).",
+      "fix": "Allowlist scheme and host, resolve DNS and reject private/loopback/link-local ranges, pin the IP, disable or re-check redirects, cap size and time.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "src/routes/preview.ts",
+        "bad": "app.post('/preview', async (req, res) => {\n  const page = await fetch(req.body.url);\n  res.send(await page.text());\n});",
+        "good": "app.post('/preview', async (req, res) => {\n  const url = await assertPublicUrl(req.body.url, { hosts: PREVIEW_HOSTS });\n  const page = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(5000) });\n  res.send(await page.text());\n});"
+      }
+    },
+    {
+      "id": "nosql-operator-injection",
+      "severity": "high",
+      "files": "\\.(m?[jt]s)$",
+      "when": "mongoose|mongodb",
+      "match": "\\.(findOne|find|findOneAndUpdate|findOneAndDelete|updateOne|updateMany|deleteOne|deleteMany|countDocuments)\\(\\s*\\{[^}]{0,200}:\\s*(req|request)\\.(body|query)\\.\\w+",
+      "unless": "sanitizeFilter|mongo-sanitize|express-mongo-sanitize|\\$eq|String\\(|\\.parse\\(|validate|Joi\\.|yup\\.|z\\.",
+      "message": "Mongo filter built from req.body/req.query values: a JSON body can send {\"$ne\": null} or {\"$gt\": \"\"} and match any user (login bypass).",
+      "fix": "Validate the body with a schema that forces strings, wrap values with $eq, or enable mongoose sanitizeFilter before querying.",
+      "see": "vuln-classes-review.md",
+      "examples": {
+        "path": "src/auth/login.ts",
+        "bad": "import mongoose from 'mongoose';\nconst user = await User.findOne({ email: req.body.email, resetToken: req.body.token });",
+        "good": "import mongoose from 'mongoose';\nconst user = await User.findOne({ email: { $eq: String(req.body.email) }, resetToken: { $eq: String(req.body.token) } });"
+      }
+    },
+    {
+      "id": "java-native-deserialization",
+      "severity": "high",
+      "files": "\\.(java|kt)$",
+      "match": "(?<![\\w.])(?:new\\s+)?ObjectInputStream\\s*\\(",
+      "unless": "ObjectInputFilter|setObjectInputFilter|ValidatingObjectInputStream|resolveClass|serialFilter",
+      "message": "Java native deserialization without a class filter: a crafted byte stream triggers gadget chains on the classpath (remote code execution).",
+      "fix": "Use JSON or protobuf for data that crosses a trust boundary; otherwise set an ObjectInputFilter allowlist (JEP 290) before readObject.",
+      "see": "framework-boundaries.md",
+      "examples": {
+        "path": "src/main/java/acme/SessionCodec.java",
+        "bad": "ObjectInputStream in = new ObjectInputStream(request.getInputStream());\nSession s = (Session) in.readObject();",
+        "good": "ObjectInputStream in = new ObjectInputStream(request.getInputStream());\nin.setObjectInputFilter(ObjectInputFilter.Config.createFilter(\"acme.Session;java.lang.*;!*\"));\nSession s = (Session) in.readObject();"
+      }
+    }
+  ]
+}

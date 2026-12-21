@@ -1,0 +1,88 @@
+# ULTRON verification for pull requests (installed by: init.mjs . --ci). Same checks as the local harness, same verdicts:
+# FAIL fails the job; so does NOT_RUN on gate, features and smoke (it proved nothing). The conditional checks below
+# (migrations, API spec, RTL) pass their NOT_RUN through when the project has nothing for them. Evidence is uploaded.
+name: ultron
+on:
+  pull_request:
+  push:
+    branches: [main, master]
+permissions:
+  contents: read
+concurrency:
+  group: ultron-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # Optional repository secret: signs ultron-evidence.json so evidence is shared between machines and CI.
+      ULTRON_LEDGER_KEY: ${{ secrets.ULTRON_LEDGER_KEY }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24   # match the project's engines or .nvmrc
+      - name: Python (only when the project uses it)
+        if: hashFiles('requirements.txt', 'pyproject.toml') != ''
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        shell: bash
+        run: |
+          set -e
+          if [ -f pnpm-lock.yaml ]; then corepack enable && pnpm install --frozen-lockfile
+          elif [ -f yarn.lock ]; then corepack enable && (yarn install --immutable || yarn install --frozen-lockfile)
+          elif [ -f bun.lock ] || [ -f bun.lockb ]; then npx --yes bun install --frozen-lockfile
+          elif [ -f package-lock.json ]; then npm ci
+          elif [ -f package.json ]; then npm install
+          fi
+          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+          if [ -f pyproject.toml ] && [ ! -f requirements.txt ]; then pip install -e '.[dev]' || pip install -e .; fi
+      - name: Browser for flows and smoke
+        shell: bash
+        run: |
+          if [ -f package.json ] && node -e "const p=require('./package.json');process.exit(({...p.dependencies,...p.devDependencies}).playwright?0:1)"; then npx playwright install --with-deps chromium; else npm i -g playwright && npx playwright install --with-deps chromium; fi
+      - name: Environment
+        run: node .claude/ultron/doctor.mjs || true
+      - name: Gate (typecheck, lint, test, build)
+        run: node .claude/ultron/gate.mjs
+      - name: Features re-proven
+        if: hashFiles('features.json') != ''
+        run: node .claude/ultron/feat.mjs verify --passed
+      - name: Smoke (production build, real browser, flows)
+        run: node .claude/ultron/smoke.mjs --prod --browser --audit --flows
+      - name: Visual regression (only with a committed baseline)
+        if: hashFiles('ultron-visual/**') != ''
+        run: node .claude/ultron/visual.mjs
+      - name: Migration safety (only when migrations changed)
+        env:
+          BASE_REF: ${{ github.base_ref || github.event.repository.default_branch }}
+        run: node .claude/ultron/dbcheck.mjs --base "origin/$BASE_REF" || [ $? -eq 2 ]
+        shell: bash
+      - name: API contract (only with an OpenAPI spec)
+        run: node .claude/ultron/api.mjs || [ $? -eq 2 ]
+        shell: bash
+      - name: JS budget (only with a committed ultron-bundle.json)
+        if: hashFiles('ultron-bundle.json') != ''
+        run: node .claude/ultron/bundle.mjs
+      - name: RTL lint (advisory)
+        run: node .claude/ultron/rtl.mjs || true
+      - name: Preflight (heuristic security and supply chain)
+        run: node .claude/ultron/preflight.mjs
+      - name: Evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ultron-evidence
+          path: |
+            .ultron/reports/
+            .ultron/shots/
+            .ultron/visual/diff/
+            .ultron/logs/
+          if-no-files-found: ignore
+          retention-days: 14

@@ -1,0 +1,178 @@
+{
+  "domain": "devops-cloud",
+  "probes": [
+    {
+      "id": "gha-script-injection",
+      "severity": "high",
+      "files": "(^|/)\\.github/(workflows/[^/]+|actions/[^/]+/action)\\.ya?ml$",
+      "match": "^([ \\t]*)(?:-[ \\t]+)?(?:run|script):[ \\t]*(?:[|>][-+]?[ \\t]*\\n(?:(?:\\1[ \\t]+(?![\\w-]+:[ \\t\\n])[^ \\t\\n][^\\n]{0,300})?\\n){0,60}?\\1[ \\t]+(?![\\w-]+:[ \\t])[^ \\t\\n][^\\n]{0,300}?|[^\\n]{0,300}?)\\$\\{\\{\\s*(?:github\\.event\\.(?:issue|pull_request|comment|review|review_comment|discussion|discussion_comment|head_commit|commits|pages|workflow_run)\\b[\\w.\\[\\]*]{0,80}\\b(?:title|body|message|ref|label|name|email|head_branch)\\b|github\\.head_ref\\b)",
+      "message": "Attacker-controlled text (PR title/body, branch name, comment) is expanded into a run: or github-script script: a crafted title runs code with the job token.",
+      "fix": "Pass it through env: (env: { TITLE: ${{ github.event.pull_request.title }} }) and use \"$TITLE\" (process.env.TITLE in github-script); never ${{ }} inside code.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": ".github/workflows/triage.yml",
+        "bad": "on: pull_request\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          echo \"Checking\"\n          echo \"${{ github.event.pull_request.title }}\" | grep -q fix",
+        "good": "on: pull_request\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          echo \"Checking\"\n          echo \"$TITLE\" | grep -q fix\n        env:\n          TITLE: ${{ github.event.pull_request.title }}"
+      }
+    },
+    {
+      "id": "gha-prt-checkout-pr-head",
+      "severity": "high",
+      "files": "(^|/)\\.github/workflows/[^/]+\\.ya?ml$",
+      "when": "pull_request_target|workflow_run|issue_comment",
+      "match": "\\bref:\\s*[\"']?(?:\\$\\{\\{\\s*(?:github\\.event\\.pull_request\\.head\\.(?:sha|ref)|github\\.head_ref|github\\.event\\.workflow_run\\.head_(?:sha|branch))\\s*\\}\\}|refs/pull/\\$\\{\\{[^}\\n]{1,80}\\}\\}/(?:head|merge))|\\brepository:\\s*[\"']?\\$\\{\\{\\s*github\\.event\\.(?:pull_request\\.head\\.repo\\.full_name|workflow_run\\.head_repository\\.full_name)|\\bgh pr checkout\\b|\\bgit fetch\\b[^\\n]{0,80}\\bpull/\\$\\{\\{",
+      "unless": "head_repository\\.full_name\\s*==\\s*github\\.repository\\b|head\\.repo\\.full_name\\s*==\\s*github\\.repository\\b|head\\.repo\\.fork\\s*==\\s*false\\b",
+      "message": "Privileged workflow (pull_request_target/workflow_run) checks out the PR head: fork code runs with secrets and a write token (pwn request).",
+      "fix": "Use pull_request for building PR code; keep the privileged job to labels/comments, or have it read artifacts only, never PR code.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": ".github/workflows/preview.yml",
+        "bad": "on: pull_request_target\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v5\n        with:\n          ref: ${{ github.event.pull_request.head.sha }}\n      - run: npm ci && npm run build",
+        "good": "on: pull_request\njobs:\n  build:\n    runs-on: ubuntu-latest\n    permissions: { contents: read }\n    steps:\n      - uses: actions/checkout@v5\n      - run: npm ci && npm run build"
+      }
+    },
+    {
+      "id": "gha-third-party-action-unpinned",
+      "severity": "medium",
+      "files": "(^|/)\\.github/(workflows/[^/]+|actions/[^/]+/action)\\.ya?ml$",
+      "match": "^[ \\t]*(?:-[ \\t]+)?uses:[ \\t]*[\"']?(?!actions/|github/|docker://|\\./|slsa-framework/slsa-github-generator/)[\\w.-]+/[\\w./-]+@(?![0-9a-f]{40}\\b)[\\w.-]+",
+      "message": "Third-party action referenced by a movable tag or branch: whoever controls that repo can change the code that runs with your secrets.",
+      "fix": "Pin to the full 40-char commit SHA with a # vX.Y.Z comment (or a workflow lockfile), and let Dependabot/Renovate update it.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": ".github/workflows/deploy.yml",
+        "bad": "    steps:\n      - uses: some-org/deploy-action@v3",
+        "good": "    steps:\n      - uses: some-org/deploy-action@0123456789abcdef0123456789abcdef01234567 # v3.2.1"
+      }
+    },
+    {
+      "id": "gha-permissions-write-all",
+      "severity": "medium",
+      "files": "(^|/)\\.github/workflows/[^/]+\\.ya?ml$",
+      "match": "^[ \\t]*permissions:[ \\t]*[\"']?write-all\\b",
+      "message": "permissions: write-all gives every step a token that can push code, edit releases and change settings: one compromised step owns the repo.",
+      "fix": "Set permissions: {} (or contents: read) at the top and grant only what each job uses (contents: write for release, id-token: write for OIDC).",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": ".github/workflows/ci.yml",
+        "bad": "on: push\npermissions: write-all\njobs: {}",
+        "good": "on: push\npermissions:\n  contents: read\njobs: {}"
+      }
+    },
+    {
+      "id": "dockerfile-runs-as-root",
+      "severity": "medium",
+      "files": "(^|/)(Dockerfile|Containerfile)([.-][\\w.-]+)?$|\\.(dockerfile|containerfile)$",
+      "match": "^[ \\t]*(CMD|ENTRYPOINT)\\b(?![\\s\\S]{0,4000}?\\n[ \\t]*FROM[ \\t])",
+      "unless": "^[ \\t]*USER[ \\t]+(?!(root|0)([:\\s]|$))\\S|:nonroot\\b|cgr\\.dev/|\\bdhi\\.io/|^FROM[ \\t]+[^\\n]*nginx-unprivileged",
+      "message": "Final image runs as root (no USER): a code-execution bug in the app becomes root in the container, a step closer to the host.",
+      "fix": "Create or use a non-root user and switch with USER (e.g. USER node, USER 10001), or use a nonroot base image; chown only the paths the app writes.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "Dockerfile",
+        "bad": "FROM node:24-bookworm-slim\nWORKDIR /app\nCOPY . .\nRUN npm ci --omit=dev\nCMD [\"node\", \"server.js\"]",
+        "good": "FROM node:24-bookworm-slim\nWORKDIR /app\nCOPY --chown=node:node . .\nRUN npm ci --omit=dev\nUSER node\nCMD [\"node\", \"server.js\"]"
+      }
+    },
+    {
+      "id": "dockerfile-secret-in-env-arg",
+      "severity": "high",
+      "files": "(^|/)(Dockerfile|Containerfile)([.-][\\w.-]+)?$|\\.(dockerfile|containerfile)$",
+      "match": "^[ \\t]*(ENV|ARG)[ \\t]+\\w*(PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|ACCESS_KEY|PRIVATE_KEY|_PAT|CREDENTIALS?)\\b|^[ \\t]*ENV[ \\t]+\\w+[ \\t]*=?[ \\t]*[\"']?[a-z][\\w+.-]{1,20}://[^:/@\\s\"']{1,64}:[^@\\s\"'$]{3,}@",
+      "message": "Secret passed with ENV or ARG: the value is stored in the image config or build history, readable by anyone who pulls the image.",
+      "fix": "Use RUN --mount=type=secret,id=npm_token (docker build --secret) at build time, and inject runtime secrets as env from the platform, not the image.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "Dockerfile",
+        "bad": "FROM node:24-slim\nARG NPM_TOKEN\nRUN echo \"//registry.npmjs.org/:_authToken=$NPM_TOKEN\" > .npmrc && npm ci",
+        "good": "FROM node:24-slim\nRUN --mount=type=secret,id=npmrc,target=/root/.npmrc npm ci"
+      }
+    },
+    {
+      "id": "k8s-privileged-pod",
+      "severity": "high",
+      "files": "\\.ya?ml$",
+      "when": "^kind:[ \\t]*(Pod|Deployment|StatefulSet|DaemonSet|Job|CronJob|ReplicaSet)\\b",
+      "match": "^[ \\t]*(privileged|allowPrivilegeEscalation|hostNetwork|hostPID|hostIPC):[ \\t]*true\\b|^[ \\t]*runAsUser:[ \\t]*0\\b",
+      "message": "Pod runs privileged, as UID 0, or in the host namespaces: a container escape becomes node compromise and breaks the restricted Pod Security profile.",
+      "fix": "Remove it; set runAsNonRoot: true, allowPrivilegeEscalation: false, capabilities.drop [ALL], seccompProfile RuntimeDefault. Node agents need a reviewed exception.",
+      "see": "kubernetes-production.md",
+      "examples": {
+        "path": "k8s/api/deployment.yaml",
+        "bad": "apiVersion: apps/v1\nkind: Deployment\nspec:\n  template:\n    spec:\n      containers:\n        - name: api\n          securityContext:\n            privileged: true",
+        "good": "apiVersion: apps/v1\nkind: Deployment\nspec:\n  template:\n    spec:\n      containers:\n        - name: api\n          securityContext:\n            allowPrivilegeEscalation: false\n            runAsNonRoot: true"
+      }
+    },
+    {
+      "id": "k8s-image-latest-or-untagged",
+      "severity": "medium",
+      "files": "\\.ya?ml$",
+      "when": "^kind:[ \\t]*(Pod|Deployment|StatefulSet|DaemonSet|Job|CronJob|ReplicaSet)\\b",
+      "match": "^[ \\t]*(?:-[ \\t]+)?image:[ \\t]*[\"']?(?:[\\w.\\-/]+:latest|[\\w.\\-]+/[\\w.\\-/]+)[\"']?[ \\t]*(?:#[^\\n]*)?$",
+      "message": "Container image is :latest or has no tag: pods can run different builds, rollbacks have no target, and the pull policy becomes Always.",
+      "fix": "Deploy an immutable tag or a digest (app:1.4.2 or app@sha256:...), produced once by CI and promoted between environments.",
+      "see": "kubernetes-production.md",
+      "examples": {
+        "path": "k8s/worker.yaml",
+        "bad": "apiVersion: apps/v1\nkind: Deployment\nspec:\n  template:\n    spec:\n      containers:\n        - name: worker\n          image: ghcr.io/acme/worker:latest",
+        "good": "apiVersion: apps/v1\nkind: Deployment\nspec:\n  template:\n    spec:\n      containers:\n        - name: worker\n          image: ghcr.io/acme/worker:2.8.1"
+      }
+    },
+    {
+      "id": "tf-admin-port-open-to-world",
+      "severity": "high",
+      "files": "\\.tf$",
+      "match": "\\bfrom_port\\s*=\\s*(22|3389|3306|5432|6379|27017|9200|11211)\\b[^}]{0,300}?(cidr_blocks\\s*=\\s*\\[[^\\]]{0,100}|cidr_ipv4\\s*=\\s*)\"0\\.0\\.0\\.0/0\"|(cidr_blocks\\s*=\\s*\\[[^\\]]{0,100}|cidr_ipv4\\s*=\\s*)\"0\\.0\\.0\\.0/0\"[^}]{0,300}?\\bfrom_port\\s*=\\s*(22|3389|3306|5432|6379|27017|9200|11211)\\b",
+      "message": "SSH, RDP or a database/cache port is open to 0.0.0.0/0: it gets scanned and brute-forced within minutes of apply.",
+      "fix": "Restrict to a VPN/bastion CIDR or a security-group reference; reach databases through private networking, SSM/IAP or a bastion.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "infra/network.tf",
+        "bad": "resource \"aws_security_group_rule\" \"db\" {\n  type        = \"ingress\"\n  from_port   = 5432\n  to_port     = 5432\n  protocol    = \"tcp\"\n  cidr_blocks = [\"0.0.0.0/0\"]\n}",
+        "good": "resource \"aws_security_group_rule\" \"db\" {\n  type                     = \"ingress\"\n  from_port                = 5432\n  to_port                  = 5432\n  protocol                 = \"tcp\"\n  source_security_group_id = aws_security_group.app.id\n}"
+      }
+    },
+    {
+      "id": "tf-literal-credential",
+      "severity": "high",
+      "files": "\\.(tf|tfvars)$",
+      "match": "^[ \\t]*(access_key|secret_key|password|master_password|admin_password|client_secret|token)[ \\t]*=[ \\t]*\"[^\"$\\n]{6,}\"",
+      "message": "Credential written as a literal in Terraform: it lands in git and in plain text in the state file and plan output.",
+      "fix": "Use OIDC/role auth for providers, generate DB passwords (manage_master_user_password, random_password) or read them from a secret manager.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "infra/db.tf",
+        "bad": "resource \"aws_db_instance\" \"main\" {\n  engine   = \"postgres\"\n  username = \"app\"\n  password = \"Algiers2026!\"\n}",
+        "good": "resource \"aws_db_instance\" \"main\" {\n  engine                      = \"postgres\"\n  username                    = \"app\"\n  manage_master_user_password = true\n}"
+      }
+    },
+    {
+      "id": "dockerfile-shell-form-cmd",
+      "severity": "medium",
+      "files": "(^|/)(Dockerfile|Containerfile)([.-][\\w.-]+)?$|\\.(dockerfile|containerfile)$",
+      "match": "^[ \\t]*(?:CMD|ENTRYPOINT)(?:[ \\t]+(?![\\[ \\t]|exec\\b)\\S|[ \\t]*\\[[ \\t]*\"(?:npm|yarn|pnpm|bun)\"[ \\t]*,[ \\t]*\"(?:start|run)\"|[ \\t]*\\[[ \\t]*\"(?:/bin/)?(?:ba)?sh\"[ \\t]*,[ \\t]*\"-c\"[ \\t]*,[ \\t]*\"(?!exec[ \\t]))(?![\\s\\S]{0,4000}?\\n[ \\t]*FROM[ \\t])",
+      "message": "CMD/ENTRYPOINT runs via /bin/sh -c or a package manager: SIGTERM may not reach the app, so deploys wait the grace period then kill in-flight requests.",
+      "fix": "Use exec form with the runtime directly, e.g. CMD [\"node\", \"dist/server.js\"]; handle SIGTERM in the app; wrapper scripts end by exec-ing the app.",
+      "see": "container-builds.md",
+      "examples": {
+        "path": "Dockerfile",
+        "bad": "FROM node:24-bookworm-slim\nWORKDIR /app\nCOPY . .\nUSER node\nCMD npm start",
+        "good": "FROM node:24-bookworm-slim\nWORKDIR /app\nCOPY . .\nUSER node\nCMD [\"node\", \"dist/server.js\"]"
+      }
+    },
+    {
+      "id": "compose-db-port-public",
+      "severity": "medium",
+      "files": "^(?!(?:.*/)?(?:\\.github|\\.devcontainer|benchmarks?)/)(?:.*/)?(?![^/]*(dev|local|test|ci)\\b)[^/]*compose[^/]*\\.ya?ml$",
+      "match": "^[ \\t]*(?:-|ports:[ \\t]*\\[(?:[^\\]\\n]{0,80},)?)[ \\t]*[\"']?(0\\.0\\.0\\.0:)?(5432|3306|6379|27017|9200|5672|1433|11211|9042|8086)[ \\t]*:[ \\t]*\\d+|^[ \\t]*published:[ \\t]*[\"']?(5432|3306|6379|27017|9200|5672|1433|11211|9042|8086)\\b(?![\\s\\S]{0,120}?host_ip:[ \\t]*[\"']?127\\.)",
+      "message": "Database/cache port published on all interfaces; Docker published ports bypass ufw, so on a server the datastore is reachable from the internet.",
+      "fix": "Do not publish it (services reach it by name on the Compose network), or bind loopback: \"127.0.0.1:5432:5432\".",
+      "see": "container-builds.md",
+      "examples": {
+        "path": "compose.yaml",
+        "bad": "services:\n  db:\n    image: postgres:18\n    ports:\n      - \"5432:5432\"",
+        "good": "services:\n  db:\n    image: postgres:18\n    ports:\n      - \"127.0.0.1:5432:5432\""
+      }
+    }
+  ]
+}

@@ -1,0 +1,172 @@
+{
+  "domain": "video-streaming",
+  "probes": [
+    {
+      "id": "hls-ladder-unaligned-keyframes",
+      "severity": "medium",
+      "files": "\\.(sh|bash|py|m?[jt]s|ya?ml|go|rb)$|(^|/)Dockerfile[^/]*$|(^|/)Makefile$",
+      "match": "-f['\"]?[\\s,]+['\"]?(hls|dash)\\b|-hls_time\\b",
+      "unless": "force_key_frames|-g(:v)?['\"]?[\\s,]+['\"]?\\d|keyint|-sc_threshold|-c(odec)?(:v)?['\"]?[\\s,]+['\"]?copy",
+      "message": "ffmpeg HLS/DASH encode without a fixed GOP: renditions get keyframes at different times, so ABR switches stall or glitch and segment lengths vary.",
+      "fix": "Set -g and -keyint_min to 2 s of frames with -sc_threshold 0 (or -force_key_frames \"expr:gte(t,n_forced*2)\") for every rendition.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "scripts/package.sh",
+        "bad": "ffmpeg -i in.mp4 -c:v libx264 -b:v 3000k -c:a aac -f hls -hls_time 6 out/index.m3u8",
+        "good": "ffmpeg -i in.mp4 -c:v libx264 -b:v 3000k -g 60 -keyint_min 60 -sc_threshold 0 -c:a aac -f hls -hls_time 6 out/index.m3u8"
+      }
+    },
+    {
+      "id": "abr-rung-crf-uncapped",
+      "severity": "medium",
+      "files": "\\.(sh|bash|py|m?[jt]s|ya?ml|go|rb)$|(^|/)Dockerfile[^/]*$|(^|/)Makefile$",
+      "when": "-f['\"]?[\\s,]+['\"]?(hls|dash)|-hls_time|var_stream_map",
+      "match": "-crf(:v)?(:\\d+)?['\"]?[\\s,]+['\"]?\\d+",
+      "unless": "-maxrate|vbv-maxrate|vbv_maxrate",
+      "message": "ABR rendition encoded with CRF and no maxrate: bitrate peaks far above BANDWIDTH, so players pick rungs the network cannot sustain and rebuffer.",
+      "fix": "Use capped VBR per rung: -b:v target, -maxrate ~1.1x, -bufsize ~2x maxrate (CRF may stay only if -maxrate/-bufsize cap it).",
+      "see": "ladders-packaging.md",
+      "examples": {
+        "path": "transcode/ladder.py",
+        "bad": "cmd = ['ffmpeg', '-i', src, '-c:v', 'libx264', '-crf', '23', '-g', '60', '-f', 'hls', '-hls_time', '6', out]",
+        "good": "cmd = ['ffmpeg', '-i', src, '-c:v', 'libx264', '-b:v', '3000k', '-maxrate', '3300k', '-bufsize', '6600k', '-g', '60', '-f', 'hls', '-hls_time', '6', out]"
+      }
+    },
+    {
+      "id": "hls-native-before-mse",
+      "severity": "low",
+      "files": "\\.(m?[jt]sx?|vue|svelte)$",
+      "match": "canPlayType\\(\\s*['\"]application/(vnd\\.apple\\.mpegurl|x-mpegURL)['\"]\\s*\\)[\\s\\S]{0,400}?Hls\\.isSupported\\(\\)",
+      "flags": "i",
+      "message": "Native HLS is preferred over hls.js: browsers that answer canPlayType get none of your ABR caps, error recovery or analytics.",
+      "fix": "Check Hls.isSupported() first and use native <video src> only when MSE/ManagedMediaSource is unavailable.",
+      "see": "players-qoe.md",
+      "examples": {
+        "path": "src/player/attach.ts",
+        "bad": "if (video.canPlayType('application/vnd.apple.mpegurl')) {\n  video.src = url;\n} else if (Hls.isSupported()) {\n  hls.loadSource(url);\n}",
+        "good": "if (Hls.isSupported()) {\n  hls.loadSource(url);\n  hls.attachMedia(video);\n} else if (video.canPlayType('application/vnd.apple.mpegurl')) {\n  video.src = url;\n}"
+      }
+    },
+    {
+      "id": "hlsjs-no-level-cap",
+      "severity": "low",
+      "files": "\\.(m?[jt]sx?|vue|svelte)$",
+      "match": "new\\s+Hls\\s*\\(",
+      "unless": "capLevelToPlayerSize|autoLevelCapping|maxAutoLevel",
+      "message": "hls.js on a video player without level capping (capLevelToPlayerSize defaults to false): a small player still fetches the top rung, wasting egress and battery.",
+      "fix": "Pass capLevelToPlayerSize: true (or set autoLevelCapping) when creating the Hls instance.",
+      "see": "players-qoe.md",
+      "examples": {
+        "path": "src/components/Player.tsx",
+        "bad": "const hls = new Hls({\n  maxBufferLength: 30,\n  xhrSetup(xhr) { xhr.withCredentials = true; },\n});\nhls.attachMedia(videoRef.current);",
+        "good": "const hls = new Hls({\n  maxBufferLength: 30,\n  capLevelToPlayerSize: true,\n  xhrSetup(xhr) { xhr.withCredentials = true; },\n});\nhls.attachMedia(videoRef.current);"
+      },
+      "when": "[Vv]ideo"
+    },
+    {
+      "id": "hlsjs-live-unbounded-back-buffer",
+      "severity": "low",
+      "files": "\\.(m?[jt]sx?|vue|svelte)$",
+      "when": "live|lowLatency|LL-HLS|liveSync",
+      "match": "new\\s+Hls\\s*\\(",
+      "unless": "[bB]ackBufferLength['\"]?\\s*[:=]\\s*(?!Infinity\\b)[\\w(.]",
+      "message": "Live hls.js player with backBufferLength at Infinity (default or explicit): hls.js never trims played media, so low-memory TVs and phones stall in long runs.",
+      "fix": "Set backBufferLength to 30-90 seconds (and lower maxMaxBufferLength on memory-limited devices).",
+      "see": "players-qoe.md",
+      "examples": {
+        "path": "src/live/LivePlayer.tsx",
+        "bad": "// live channel\nconst config = { lowLatencyMode: true, backBufferLength: Infinity };\nconst hls = new Hls(config);",
+        "good": "// live channel\nconst config = { lowLatencyMode: true, backBufferLength: 60 };\nconst hls = new Hls(config);"
+      }
+    },
+    {
+      "id": "player-not-destroyed-on-unmount",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|vue|svelte)$",
+      "match": "(useEffect|onMounted|onMount)\\(\\s*(async\\s*)?\\(\\s*\\)\\s*=>\\s*\\{[^}]{0,500}?new\\s+(Hls|shaka\\.Player)\\(",
+      "unless": "\\.destroy\\(",
+      "message": "Video player created in a component effect but never destroyed: each navigation leaves a MediaSource, buffers and network loops running.",
+      "fix": "Return a cleanup that calls hls.destroy() / player.destroy() and create a fresh instance per source.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/components/Video.tsx",
+        "bad": "useEffect(() => {\n  const hls = new Hls();\n  hls.loadSource(src);\n  hls.attachMedia(ref.current);\n}, [src]);",
+        "good": "useEffect(() => {\n  const hls = new Hls();\n  hls.loadSource(src);\n  hls.attachMedia(ref.current);\n  return () => hls.destroy();\n}, [src]);"
+      }
+    },
+    {
+      "id": "video-autoplay-not-muted",
+      "severity": "medium",
+      "files": "\\.(html?|[jt]sx|vue|svelte|astro)$",
+      "match": "<video\\b(?=[^>]{0,400}\\bautoplay\\b|[^>]{0,400}\\bautoPlay\\b)(?![^>]{0,400}\\bmuted\\b)[^>]{0,400}>",
+      "message": "Autoplaying <video> without muted: mobile browsers and most desktops block it, so the video sits on its poster with no error shown.",
+      "fix": "Add muted and playsinline (playsInline in JSX), catch the play() promise, and unmute on a user gesture.",
+      "see": "MODULE.md#failure-catalog",
+      "examples": {
+        "path": "src/components/Hero.tsx",
+        "bad": "<video src={url} autoPlay loop className=\"hero\" />",
+        "good": "<video src={url} autoPlay muted playsInline loop className=\"hero\" />"
+      }
+    },
+    {
+      "id": "live-playlist-long-cache",
+      "severity": "medium",
+      "files": "(nginx[^/]*\\.conf|\\.conf|Caddyfile|\\.vcl|\\.ya?ml|\\.json|\\.m?[jt]s)$",
+      "when": "live",
+      "match": "\\.m3u8[\\s\\S]{0,300}?(expires\\s+([1-9]\\d*[hdw]|[1-9]\\d{2,}s?|max)\\b|max-age\\s*=\\s*([3-9]\\d|\\d{3,}))",
+      "flags": "i",
+      "message": "Live .m3u8 playlists cached for minutes or more: viewers get a frozen playlist, stall at its end and fall behind the live edge.",
+      "fix": "Cache live media playlists for at most half the target duration (1-2 s), keep long TTLs only for segments and VOD playlists.",
+      "see": "live-drm-cdn.md",
+      "examples": {
+        "path": "deploy/nginx.conf",
+        "bad": "# live origin\nlocation ~ \\.m3u8$ {\n  expires 1h;\n}",
+        "good": "# live origin\nlocation ~ \\.m3u8$ {\n  add_header Cache-Control \"max-age=1\";\n}"
+      }
+    },
+    {
+      "id": "hls-key-over-plain-http",
+      "severity": "high",
+      "files": "\\.(m3u8|m?[jt]s|py|go|rb|php|sh)$",
+      "match": "EXT-X-KEY:METHOD=(AES-128|SAMPLE-AES)[^\\n]{0,80}URI=\\\\?\"http://",
+      "message": "HLS decryption key served over plain HTTP: anyone on the path reads the key and the encryption is worthless.",
+      "fix": "Serve keys over HTTPS behind authentication (short-lived token or cookie); use DRM for licensed content.",
+      "see": "live-drm-cdn.md",
+      "examples": {
+        "path": "out/index.m3u8",
+        "bad": "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"http://cdn.example.com/keys/k1.key\"\n#EXTINF:6.0,\nseg0.ts",
+        "good": "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"https://keys.example.com/k1?token=abc\"\n#EXTINF:6.0,\nseg0.ts"
+      }
+    },
+    {
+      "id": "clearkey-keys-in-client",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|vue|svelte|html?)$",
+      "match": "clearKeys\\s*:\\s*\\{\\s*['\"]?[0-9a-fA-F]{32}['\"]?\\s*:",
+      "message": "ClearKey content keys are shipped in client code: every viewer can decrypt and redistribute the media.",
+      "fix": "Use a licence server (Widevine/FairPlay/PlayReady via a DRM service) that checks entitlement; never embed content keys in the bundle.",
+      "see": "live-drm-cdn.md",
+      "examples": {
+        "path": "src/player/drm.ts",
+        "bad": "player.configure({ drm: { clearKeys: { '00112233445566778899aabbccddeeff': 'ffeeddccbbaa99887766554433221100' } } });",
+        "good": "player.configure({ drm: { servers: { 'com.widevine.alpha': '/api/drm/widevine' } } });"
+      }
+    },
+    {
+      "id": "packager-default-clear-lead",
+      "severity": "medium",
+      "files": "\\.(sh|bash|py|m?[jt]s|ya?ml|go|rb|json)$|(^|/)Dockerfile[^/]*$|(^|/)Makefile$",
+      "when": "packager",
+      "match": "--?enable_(raw_key|widevine|playready|cpix)_encryption\\b",
+      "unless": "clear_lead",
+      "message": "Shaka Packager encryption without --clear_lead: the default is 5 s, so the first segment(s) of every DRM title ship unencrypted and play without a licence.",
+      "fix": "Pass --clear_lead 0 (or the clear lead your licence terms allow, on purpose) next to the encryption flags.",
+      "see": "ladders-packaging.md",
+      "examples": {
+        "path": "scripts/package-drm.sh",
+        "bad": "packager 'in=v.mp4,stream=video,output=v.mp4' \\\n  --enable_raw_key_encryption --keys label=:key_id=$KID:key=$KEY \\\n  --protection_scheme cbcs --mpd_output m.mpd",
+        "good": "packager 'in=v.mp4,stream=video,output=v.mp4' \\\n  --enable_raw_key_encryption --keys label=:key_id=$KID:key=$KEY \\\n  --protection_scheme cbcs --clear_lead 0 --mpd_output m.mpd"
+      }
+    }
+  ]
+}

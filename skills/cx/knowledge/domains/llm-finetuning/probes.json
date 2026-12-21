@@ -1,0 +1,156 @@
+{
+  "domain": "llm-finetuning",
+  "probes": [
+    {
+      "id": "merge-and-unload-discarded",
+      "severity": "medium",
+      "files": "\\.py$",
+      "match": "^[ \\t]*[\\w.\\[\\]\"']+\\.merge_and_unload\\([^)\\n]{0,80}\\)[ \\t]*(?:#.*)?$",
+      "message": "merge_and_unload() is not in place; the merged model is thrown away and the saved model is still the unmerged one.",
+      "fix": "Assign the result: merged = model.merge_and_unload(); then merged.save_pretrained(...) together with the tokenizer.",
+      "see": "eval-and-shipping.md",
+      "examples": {
+        "path": "scripts/merge.py",
+        "bad": "model = PeftModel.from_pretrained(base, 'out')\nmodel.merge_and_unload()\nmodel.save_pretrained('merged')",
+        "good": "model = PeftModel.from_pretrained(base, 'out')\nmerged = model.merge_and_unload()\nmerged.save_pretrained('merged')"
+      }
+    },
+    {
+      "id": "eos-masked-by-pad-collator",
+      "severity": "medium",
+      "files": "\\.py$",
+      "when": "DataCollatorForLanguageModeling",
+      "match": "\\.pad_token\\s*=\\s*[\\w.]*\\.eos_token\\b",
+      "message": "pad = eos with DataCollatorForLanguageModeling labels every EOS as -100, so the model never learns to stop.",
+      "fix": "Use a distinct pad token (or the model's reserved pad), or TRL's SFT collator; print the label mask of one sample and confirm EOS is learned.",
+      "see": "data-and-templates.md",
+      "examples": {
+        "path": "train/sft.py",
+        "bad": "tokenizer.pad\u005ftoken = tokenizer.eos\u005ftoken\ncollator = DataCollatorForLanguageModeling(tokenizer, mlm=False)",
+        "good": "tokenizer.add_special_tokens({'pad_token': '<|pad|>'})\ncollator = DataCollatorForLanguageModeling(tokenizer, mlm=False)"
+      }
+    },
+    {
+      "id": "bnb-4bit-no-compute-dtype",
+      "severity": "low",
+      "files": "\\.py$",
+      "match": "BitsAndBytesConfig\\((?![^)]{0,400}bnb_4bit_compute_dtype)[^)]{0,400}load_in_4bit\\s*=\\s*True[^)]{0,400}\\)",
+      "flags": "s",
+      "message": "4-bit config without bnb_4bit_compute_dtype computes in float32: QLoRA runs much slower and uses more memory than needed.",
+      "fix": "BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type=\"nf4\", bnb_4bit_use_double_quant=True, bnb_4bit_compute_dtype=torch.bfloat16).",
+      "see": "memory-and-hyperparams.md",
+      "examples": {
+        "path": "train/qlora.py",
+        "bad": "bnb = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type='nf4')",
+        "good": "bnb = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type='nf4', bnb_4bit_compute_dtype=torch.bfloat16)"
+      }
+    },
+    {
+      "id": "push-to-hub-not-private",
+      "severity": "high",
+      "files": "\\.(py|ya?ml)$",
+      "match": "push_to_hub\\s*[=:]\\s*True",
+      "unless": "hub_private_repo\\s*[=:]\\s*(?:True|true|[\\w.]*private\\b)|\\bprivate\\s*=\\s*(?:True|[\\w.]*private\\b)|hub_model_id\\s*[=:]\\s*[\"']?public/",
+      "message": "Model is pushed with the account default visibility and no explicit privacy choice: if the data is private, weights that memorize it go public.",
+      "fix": "Set hub_private_repo=True (or create the repo private first) and only make it public after a data and licence review.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "train/sft.py",
+        "bad": "cfg = SFTConfig(output_dir='out', push_to_hub=True, hub_model_id='acme/support-bot')",
+        "good": "cfg = SFTConfig(output_dir='out', push_to_hub=True, hub_private_repo=True, hub_model_id='acme/support-bot')"
+      }
+    },
+    {
+      "id": "sft-max-seq-length-renamed",
+      "severity": "low",
+      "files": "\\.py$",
+      "when": "SFTConfig|SFTTrainer",
+      "match": "\\bmax_seq_length\\s*=",
+      "unless": "FastLanguageModel|unsloth",
+      "message": "TRL 1.x SFTConfig takes max_length, not max_seq_length; the run fails at start or the old value is ignored.",
+      "fix": "Use SFTConfig(max_length=N) with N from the p99 token length of your data (default 1024 truncates).",
+      "see": "MODULE.md#failure-catalog",
+      "examples": {
+        "path": "train/sft.py",
+        "bad": "cfg = SFTConfig(output_dir='out', max_seq_length=2048)",
+        "good": "cfg = SFTConfig(output_dir='out', max_length=2048)"
+      }
+    },
+    {
+      "id": "double-bos-after-chat-template",
+      "severity": "medium",
+      "files": "\\.py$",
+      "when": "apply_chat_template\\([^)]{0,300}tokenize\\s*=\\s*False",
+      "match": "\\btokeni[sz]er\\(\\s*(?:text|prompt|rendered|chat|formatted)\\w*\\s*(?:,|\\))",
+      "unless": "add_special_tokens\\s*=\\s*False|[Dd]iffusion",
+      "message": "Text rendered by the chat template already holds BOS; tokenizing it again adds a second BOS, a train/serve mismatch that costs quality.",
+      "fix": "tokenizer(text, add_special_tokens=False), or apply_chat_template(..., tokenize=True) directly.",
+      "see": "data-and-templates.md",
+      "examples": {
+        "path": "train/prepare.py",
+        "bad": "text = tok.apply_chat_template(msgs, tokenize=False)\nids = tokenizer(text, return_tensors='pt')",
+        "good": "text = tok.apply_chat_template(msgs, tokenize=False)\nids = tokenizer(text, add_special_tokens=False, return_tensors='pt')"
+      }
+    },
+    {
+      "id": "chat-template-no-generation-prompt",
+      "severity": "medium",
+      "files": "\\.py$",
+      "when": "\\.generate\\(",
+      "match": "apply_chat_template\\((?![^)]{0,300}(?:add_generation_prompt|continue_final_message|assistant|history|prefix))[^)]{0,300}\\)",
+      "unless": "SFTTrainer|Trainer\\(",
+      "message": "Inference prompt built without add_generation_prompt: the model continues the user turn, so evals of the fine-tune look broken.",
+      "fix": "apply_chat_template(messages, add_generation_prompt=True, ...) at inference (never for training samples).",
+      "see": "data-and-templates.md",
+      "examples": {
+        "path": "eval/generate.py",
+        "bad": "ids = tok.apply_chat_template(msgs, return_tensors='pt')\nout = model.generate(ids, max_new_tokens=256)",
+        "good": "ids = tok.apply_chat_template(msgs, add_generation_prompt=True, return_tensors='pt')\nout = model.generate(ids, max_new_tokens=256)"
+      }
+    },
+    {
+      "id": "lm-eval-limit-reported",
+      "severity": "low",
+      "files": "\\.(sh|ya?ml|py|md|toml|Makefile)$|Makefile$",
+      "match": "\\blm[_-]eval\\b[^\\n]{0,400}(?:--limit|\\s-L)\\s+\\d",
+      "message": "lm_eval --limit is for testing only; scores from a subset are not comparable to baselines or published numbers.",
+      "fix": "Drop --limit for reported runs; keep it only in a smoke target whose output is never compared.",
+      "see": "eval-and-shipping.md",
+      "examples": {
+        "path": "scripts/eval.sh",
+        "bad": "lm_eval --model hf --model_args pretrained=./merged --tasks gsm8k --limit 100 --output_path runs/",
+        "good": "lm_eval --model hf --model_args pretrained=./merged --tasks gsm8k --apply_chat_template --output_path runs/"
+      }
+    },
+    {
+      "id": "lora-many-epochs",
+      "severity": "low",
+      "files": "\\.(py|ya?ml)$",
+      "when": "LoraConfig|peft_config|adapter:\\s*q?lora|lora_r",
+      "match": "\\bnum_(?:train_)?epochs\\s*[=:]\\s*(?:[5-9]|[1-9]\\d+)\\b",
+      "message": "5+ epochs of LoRA SFT usually memorizes the data (train loss < 0.2, eval loss rising) and erodes general skills.",
+      "fix": "Use 1-3 epochs with eval every N steps and load_best_model_at_end; add data variety instead of epochs.",
+      "see": "memory-and-hyperparams.md",
+      "examples": {
+        "path": "configs/lora.yml",
+        "bad": "adapter: lora\nlora_r: 16\nnum_epochs: 10\n",
+        "good": "adapter: lora\nlora_r: 16\nnum_epochs: 2\n"
+      }
+    },
+    {
+      "id": "grpo-reward-func-no-kwargs",
+      "severity": "medium",
+      "files": "\\.py$",
+      "when": "GRPOTrainer|RLOOTrainer",
+      "match": "^[ \\t]*(?:async[ \\t]+)?def[ \\t]+\\w*(?:reward|_rf|score)\\w*\\([ \\t]*(?:prompts[ \\t]*,[ \\t]*)?completions\\b[^*)\\n]{0,120}\\)",
+      "message": "Reward function lacks **kwargs: TRL passes extra keyword arguments (dataset columns, completion_ids, trainer_state), so training fails with TypeError.",
+      "fix": "Declare def reward(completions, ground_truth=None, **kwargs) and return one float (or None) per completion.",
+      "see": "preference-and-rl.md",
+      "examples": {
+        "path": "train/grpo.py",
+        "bad": "from trl import GRPOTrainer\n\ndef format_reward(completions):\n    return [1.0 if c.strip().endswith('</answer>') else 0.0 for c in completions]\n",
+        "good": "from trl import GRPOTrainer\n\ndef format_reward(completions, **kwargs):\n    return [1.0 if c.strip().endswith('</answer>') else 0.0 for c in completions]\n"
+      }
+    }
+  ]
+}

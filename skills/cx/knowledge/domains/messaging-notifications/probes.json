@@ -1,0 +1,190 @@
+{
+  "domain": "messaging-notifications",
+  "probes": [
+    {
+      "id": "otp-weak-random",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|py)$",
+      "when": "(?:otp|one.?time|verification.?code|verify.?code|2fa|sms.?code)",
+      "flags": "i",
+      "match": "\\b\\w*(?:otp|code|pin|token)\\w*\\s*=\\s*[^\\n]{0,80}?(?:Math\\.random\\(|random\\.(?:randint|randrange|choice|choices|random)\\()",
+      "message": "One-time code built with Math.random/random: the generator is predictable, so codes can be guessed or reproduced.",
+      "fix": "Use a CSPRNG: crypto.randomInt(0, 1e6) in Node, secrets.randbelow(10**6) in Python; zero-pad to 6 digits, store only a hash.",
+      "see": "chat-sms-channels.md",
+      "examples": {
+        "path": "src/auth/otp.ts",
+        "bad": "// send OTP by sms\nconst otpCode = Math.floor(100000 + Math.random() * 900000).toString();",
+        "good": "// send OTP by sms\nconst otpCode = crypto.randomInt(0, 1000000).toString().padStart(6, '0');"
+      }
+    },
+    {
+      "id": "whatsapp-webhook-unsigned",
+      "severity": "high",
+      "files": "\\.(m?[jt]s|py)$",
+      "when": "whatsapp_business_account|hub\\.verify_token|hub\\.challenge|wamid",
+      "match": "(?:body|payload|data|json)\\??\\.entry\\b|\\[\\s*['\"]entry['\"]\\s*\\]|\\.get\\(\\s*['\"]entry['\"]",
+      "unless": "(?:x-hub-signature-256|X-Hub-Signature-256|HTTP_X_HUB_SIGNATURE_256|createHmac|hmac\\.new|compare_digest|timingSafeEqual)",
+      "message": "WhatsApp webhook events are processed without checking X-Hub-Signature-256: anyone can post fake messages and statuses to this URL.",
+      "fix": "Keep the raw body, compute HMAC-SHA256 with the Meta app secret, compare to X-Hub-Signature-256 (sha256=...) in constant time, reject with 401 before parsing.",
+      "see": "chat-sms-channels.md",
+      "examples": {
+        "path": "src/webhooks/whatsapp.ts",
+        "bad": "app.post('/wa', express.json(), (req, res) => {\n  // object: whatsapp_business_account\n  for (const e of req.body.entry) handle(e);\n  res.sendStatus(200);\n});",
+        "good": "app.post('/wa', express.raw({ type: 'application/json' }), (req, res) => {\n  // object: whatsapp_business_account\n  const mac = 'sha256=' + crypto.createHmac('sha256', SECRET).update(req.body).digest('hex');\n  if (!safeEq(req.get('x-hub-signature-256'), mac)) return res.sendStatus(401);\n  for (const e of JSON.parse(req.body).entry) handle(e);\n  res.sendStatus(200);\n});"
+      }
+    },
+    {
+      "id": "telegram-webhook-no-secret",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s|py)$",
+      "match": "\\.(?:setWebhook|setWebHook|set_webhook)\\(",
+      "unless": "secret_token|secretToken|X-Telegram-Bot-Api-Secret-Token|x-telegram-bot-api-secret-token",
+      "message": "Telegram webhook is registered without secret_token: the endpoint cannot tell Telegram's updates from forged ones.",
+      "fix": "Pass secret_token to setWebhook and reject requests whose X-Telegram-Bot-Api-Secret-Token header does not match (constant-time compare).",
+      "see": "chat-sms-channels.md",
+      "examples": {
+        "path": "bot/index.ts",
+        "bad": "await bot.telegram.setWebhook(`${BASE}/tg`);",
+        "good": "await bot.telegram.setWebhook(`${BASE}/tg`, { secret_token: process.env.TG_WEBHOOK_SECRET });"
+      }
+    },
+    {
+      "id": "discord-interactions-unverified",
+      "severity": "high",
+      "files": "\\.(m?[jt]s|py)$",
+      "when": "(?:InteractionType|InteractionResponseType|interaction)",
+      "match": "InteractionType\\.(?:PING|Ping)\\b|InteractionResponseType\\.(?:PONG|Pong)\\b",
+      "unless": "verifyKey|verify_key|nacl|ed25519|Ed25519|x-signature-ed25519|X-Signature-Ed25519|VerifyKey",
+      "message": "Discord interactions endpoint answers PING without verifying the Ed25519 signature: Discord rejects the endpoint and forged commands get through.",
+      "fix": "Verify X-Signature-Ed25519 over X-Signature-Timestamp + raw body with the app public key (discord-interactions verifyKey); return 401 on failure.",
+      "see": "chat-sms-channels.md",
+      "examples": {
+        "path": "app/api/interactions/route.ts",
+        "bad": "export async function POST(req: Request) {\n  const i = await req.json();\n  if (i.type === InteractionType.PING) return Response.json({ type: InteractionResponseType.PONG });\n}",
+        "good": "export async function POST(req: Request) {\n  const raw = await req.text();\n  if (!(await verifyKey(raw, sig, ts, PUBLIC_KEY))) return new Response('bad', { status: 401 });\n  const i = JSON.parse(raw);\n  if (i.type === InteractionType.PING) return Response.json({ type: InteractionResponseType.PONG });\n}"
+      }
+    },
+    {
+      "id": "email-html-raw-user-input",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?)$",
+      "match": "\\bhtml\\s*:\\s*`[^`]{0,400}?\\$\\{\\s*(?:req|request|ctx\\.request)\\.(?:body|query|params)",
+      "message": "Request data is interpolated straight into email HTML: attackers inject links and markup into mail sent from your domain (phishing in your name).",
+      "fix": "Render mail with an escaping template engine (React Email, MJML + escaping, Handlebars {{ }}) or escape every value; validate names and URLs first.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/routes/invite.ts",
+        "bad": "await transport.sendMail({ to, subject: 'Invite', html: `<p>${req.body.name} invited you: ${req.body.note}</p>` });",
+        "good": "await transport.sendMail({ to, subject: 'Invite', html: await render(<Invite name={input.name} note={input.note} />) });"
+      }
+    },
+    {
+      "id": "fcm-legacy-api",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s|py|go|java|kt|php|rb|cs)$",
+      "match": "fcm\\.googleapis\\.com/fcm/send(?![/\\w])|\\.sendToDevice\\(|\\.sendMulticast\\(|\\.sendAll\\(|messaging\\.send_multicast\\(|messaging\\.send_all\\(",
+      "unless": "[Vv][Aa][Pp][Ii][Dd]|web-?push|pushManager|PushSubscription",
+      "message": "Legacy FCM call: the old send endpoint and sendToDevice/sendMulticast/sendAll are gone from current SDKs, so pushes fail or the upgrade breaks.",
+      "fix": "Use FCM HTTP v1 with a service account: firebase-admin send / sendEach / sendEachForMulticast (Python: send_each, send_each_for_multicast).",
+      "see": "push-notifications.md",
+      "examples": {
+        "path": "server/push.ts",
+        "bad": "const r = await admin.messaging().sendMulticast({ tokens, notification });",
+        "good": "const r = await admin.messaging().sendEachForMulticast({ tokens, notification });"
+      },
+      "when": "(?:firebase|messaging|fcm)",
+      "flags": "i"
+    },
+    {
+      "id": "push-dead-token-kept",
+      "severity": "low",
+      "files": "\\.(m?[jt]s|py)$",
+      "match": "webpush\\.sendNotification\\(|\\.sendEachForMulticast\\(|\\.sendEach\\(|messaging\\.send_each(?:_for_multicast)?\\(",
+      "unless": "410|404|UNREGISTERED|registration-token-not-registered|invalid-registration-token|statusCode|UnregisteredError|is_unregistered",
+      "message": "Push sent but expired subscriptions/tokens are never removed: quota and time wasted on dead devices, delivery stats lie.",
+      "fix": "On web push 404/410 delete the subscription; on FCM UNREGISTERED (messaging/registration-token-not-registered) delete the token; expire tokens unseen for weeks.",
+      "see": "push-notifications.md",
+      "examples": {
+        "path": "server/notify.ts",
+        "bad": "for (const s of subs) await webpush.sendNotification(s, payload);",
+        "good": "for (const s of subs) {\n  try { await webpush.sendNotification(s, payload); }\n  catch (e) { if ([404, 410].includes(e.statusCode)) await removeSub(s.endpoint); else throw e; }\n}"
+      }
+    },
+    {
+      "id": "bulk-mail-no-unsubscribe",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s|py)$",
+      "when": "\\b(?:newsletters?|campaigns?|broadcasts?|marketing)\\b|(?<!\\.)\\bdigest(?:Email|Mail|_email)?\\b(?!\\s*\\()",
+      "flags": "i",
+      "match": "\\b(?:sendMail|sendEmail|send_email|send_mail)\\(|\\.emails\\.send\\(|\\.batch\\.send\\(",
+      "unless": "List-Unsubscribe|list_unsubscribe|listUnsubscribe",
+      "message": "Newsletter/campaign mail is sent without List-Unsubscribe headers: Gmail requires one-click unsubscribe above 5,000/day and users report spam instead.",
+      "fix": "Add List-Unsubscribe (https + mailto) and List-Unsubscribe-Post: List-Unsubscribe=One-Click, plus a visible link; honour the POST without login.",
+      "see": "email-deliverability.md",
+      "examples": {
+        "path": "jobs/newsletter.ts",
+        "bad": "// weekly newsletter\nawait transport.sendMail({ from, to: u.email, subject, html });",
+        "good": "// weekly newsletter\nawait transport.sendMail({ from, to: u.email, subject, html, headers: { 'List-Unsubscribe': `<${unsubUrl(u)}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' } });"
+      }
+    },
+    {
+      "id": "smtp-tls-unverified",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s)$",
+      "when": "nodemailer|createTransport",
+      "match": "^(?![ \\t]*(?://|\\*|/\\*))[^\\n]{0,200}?\\brejectUnauthorized\\s*:\\s*false",
+      "message": "SMTP transport skips TLS certificate checks: SMTP credentials and mail contents can be intercepted by anyone on the path.",
+      "fix": "Remove rejectUnauthorized: false; fix the host name or CA (tls.servername, ca) so the provider's certificate validates.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "src/mail/transport.ts",
+        "bad": "export const transport = nodemailer.createTransport({ host, port: 587, auth, tls: { rejectUnauthorized: false } });",
+        "good": "export const transport = nodemailer.createTransport({ host, port: 587, auth, requireTLS: true });"
+      }
+    },
+    {
+      "id": "apns-sandbox-host-hardcoded",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s|py|go|rb|php|java|kt)$",
+      "match": "api\\.(sandbox|development)\\.push\\.apple\\.com",
+      "unless": "process\\.env|os\\.environ|getenv|Getenv|ENV\\[|production|isProd",
+      "message": "APNs sandbox host is hard-coded: App Store and TestFlight builds use production tokens, so every push is rejected (BadDeviceToken) and silently lost.",
+      "fix": "Choose api.push.apple.com or api.sandbox.push.apple.com from config per build environment, and store the environment with each device token.",
+      "see": "push-notifications.md",
+      "examples": {
+        "path": "src/push/apns.ts",
+        "bad": "const client = http2.connect('https://api.sandbox.push.apple.com');",
+        "good": "const client = http2.connect(process.env.APNS_ENV === 'production' ? 'https://api.push.apple.com' : 'https://api.sandbox.push.apple.com');"
+      }
+    },
+    {
+      "id": "vapid-private-key-literal",
+      "severity": "high",
+      "files": "\\.(m?[jt]s)$",
+      "match": "setVapidDetails\\(\\s*[^,\\n]{1,200},\\s*[^,\\n]{1,200},\\s*['\"][A-Za-z0-9_-]{40,}['\"]",
+      "message": "VAPID private key written in source: anyone with the repo can send push messages to all your subscribers, and rotating it invalidates every subscription.",
+      "fix": "Load the private key from a secret store or server env (never a public/NEXT_PUBLIC_ variable), and keep only the public key in client code.",
+      "see": "push-notifications.md",
+      "examples": {
+        "path": "src/push/webpush.ts",
+        "bad": "webpush.setVapidDetails('mailto:ops@example.com', process.env.VAPID_PUBLIC_KEY, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');",
+        "good": "webpush.setVapidDetails('mailto:ops@example.com', process.env.VAPID_PUBLIC_KEY, process.env.VAPID_PRIVATE_KEY);"
+      }
+    },
+    {
+      "id": "list-unsubscribe-without-post",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s|py|rb|php|go)$",
+      "match": "['\"]List-Unsubscribe['\"]\\s*[:,]",
+      "unless": "List-Unsubscribe-Post",
+      "message": "List-Unsubscribe without List-Unsubscribe-Post: no one-click unsubscribe, which Gmail and Yahoo require from bulk senders; mail goes to spam or is rejected.",
+      "fix": "Add 'List-Unsubscribe-Post: List-Unsubscribe=One-Click' with an https URL in List-Unsubscribe whose POST unsubscribes without login.",
+      "see": "email-deliverability.md",
+      "examples": {
+        "path": "src/mail/newsletter.ts",
+        "bad": "await transport.sendMail({ from, to, subject, html, headers: { 'List-Unsubscribe': `<${unsubUrl}>` } });",
+        "good": "await transport.sendMail({ from, to, subject, html, headers: { 'List-Unsubscribe': `<${unsubUrl}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' } });"
+      }
+    }
+  ]
+}

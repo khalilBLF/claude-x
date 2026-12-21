@@ -1,0 +1,184 @@
+{
+  "domain": "numerical-gpu",
+  "probes": [
+    {
+      "id": "torch-load-weights-only-false",
+      "severity": "high",
+      "files": "\\.py$",
+      "match": "\\btorch\\.load\\([^)]{0,200}weights_only\\s*=\\s*False",
+      "message": "torch.load with weights_only=False unpickles arbitrary objects: a downloaded checkpoint can run code on the machine.",
+      "fix": "Load safetensors, or keep the default weights_only=True and register safe globals with torch.serialization.add_safe_globals for your own classes.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "train/resume.py",
+        "bad": "state = torch.load(path, map_location='cpu', weights_only=False)",
+        "good": "state = torch.load(path, map_location='cpu', weights_only=True)"
+      }
+    },
+    {
+      "id": "numpy-pickle-load",
+      "severity": "medium",
+      "files": "\\.py$",
+      "match": "\\bnp\\.load\\([^)]{0,200}allow_pickle\\s*=\\s*True",
+      "message": "np.load with allow_pickle=True executes pickled objects from the file: unsafe for data you did not create.",
+      "fix": "Store plain arrays (.npy/.npz without object dtype) or safetensors/HDF5/Parquet, and keep allow_pickle at its default False.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "data/load_features.py",
+        "bad": "feats = np.load(upload_path, allow_pickle=True)",
+        "good": "feats = np.load(upload_path)"
+      }
+    },
+    {
+      "id": "gpu-timing-without-sync",
+      "severity": "medium",
+      "files": "\\.py$",
+      "when": "\\.cuda\\(|device\\s*=\\s*['\"]cuda|torch\\.device\\(\\s*['\"]cuda|\\.to\\(\\s*['\"]cuda",
+      "match": "^\\s*\\w*(start|begin|tic|t0|t_start)\\w*\\s*=\\s*time\\.(time|perf_counter)\\(\\)",
+      "unless": "synchronize\\(|Event\\(\\s*enable_timing|benchmark\\.Timer|do_bench|profiler|block_until_ready",
+      "message": "GPU code timed with time.time()/perf_counter without synchronize: kernels run asynchronously, so the number measures launch, not work.",
+      "fix": "Warm up, then torch.cuda.synchronize() before both timestamps, or use CUDA events / torch.utils.benchmark.Timer and report the median.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "bench/matmul.py",
+        "bad": "x = torch.randn(4096, 4096, device='cuda')\nt0 = time.perf_counter()\ny = x @ x\nprint(time.perf_counter() - t0)",
+        "good": "x = torch.randn(4096, 4096, device='cuda')\ntorch.cuda.synchronize()\nt0 = time.perf_counter()\ny = x @ x\ntorch.cuda.synchronize()\nprint(time.perf_counter() - t0)"
+      }
+    },
+    {
+      "id": "numpy2-removed-aliases",
+      "severity": "medium",
+      "files": "\\.py$",
+      "match": "\\bnp\\.(float_|complex_|NaN|Inf|infty|PINF|NINF|unicode_|string_|cfloat|product|cumproduct|alltrue|sometrue|round_)\\b",
+      "message": "NumPy name removed in 2.0: the code raises AttributeError on any NumPy 2.x install.",
+      "fix": "Use np.float64, np.nan, np.inf, np.str_, np.bytes_, np.complex128, np.prod, np.cumprod, np.all, np.any, np.round; ruff NPY201 fixes most automatically.",
+      "see": "numpy-scipy-linalg.md",
+      "examples": {
+        "path": "src/metrics.py",
+        "bad": "out = np.full(n, np.NaN, dtype=np.float_)",
+        "good": "out = np.full(n, np.nan, dtype=np.float64)"
+      }
+    },
+    {
+      "id": "explicit-inverse-to-solve",
+      "severity": "low",
+      "files": "\\.py$",
+      "match": "\\b(np|numpy|scipy|torch|jnp)\\.linalg\\.inv\\([^()]{0,80}(\\([^()]{0,60}\\))?[^()]{0,20}\\)\\s*(@|\\.dot\\()|\\.dot\\(\\s*(np|numpy|scipy|torch)\\.linalg\\.inv\\(",
+      "message": "Explicit inverse used to solve a system: slower and loses accuracy on ill-conditioned matrices (normal equations square the condition number).",
+      "fix": "linalg.solve(A, b), cho_solve for SPD matrices, lstsq for least squares; factor once (lu_factor) when A is reused.",
+      "see": "numpy-scipy-linalg.md",
+      "examples": {
+        "path": "src/regression.py",
+        "bad": "beta = np.linalg.inv(X.T @ X) @ X.T @ y",
+        "good": "beta, *_ = np.linalg.lstsq(X, y, rcond=None)"
+      }
+    },
+    {
+      "id": "fp16-training-without-scaler",
+      "severity": "medium",
+      "files": "\\.py$",
+      "when": "\\.backward\\(",
+      "match": "\\bautocast\\([^)]{0,120}(torch\\.float16|\\bfloat16\\b|['\"]fp16['\"])",
+      "unless": "GradScaler",
+      "message": "fp16 autocast with backward() but no GradScaler: small gradients underflow to zero and training stalls or diverges.",
+      "fix": "Use bf16 on Ampere or newer (no scaler needed), or wrap backward and step with torch.amp.GradScaler('cuda').",
+      "see": "pytorch-gpu.md",
+      "examples": {
+        "path": "train/loop.py",
+        "bad": "with torch.autocast('cuda', dtype=torch.float16):\n    loss = model(x).loss\nloss.backward()\nopt.step()",
+        "good": "with torch.autocast('cuda', dtype=torch.bfloat16):\n    loss = model(x).loss\nloss.backward()\nopt.step()"
+      }
+    },
+    {
+      "id": "cuda-launch-unchecked",
+      "severity": "medium",
+      "files": "\\.(cu|cuh)$",
+      "match": "<<<[^;>\\n]{1,80}>>>\\s*\\([^;]{0,200}\\)\\s*;",
+      "unless": "cudaGetLastError|cudaPeekAtLastError|C10_CUDA_KERNEL_LAUNCH_CHECK|CUDA_CHECK_LAST|checkLastCudaError|getLastCudaError|(?:checkCudaErrors|CUDA_CHECK|cudaCheck|CHECK_CUDA|CUDA_CALL|gpuErrchk|HANDLE_ERROR|CUDA_SAFE_CALL)\\s*\\(\\s*cuda(?:Device|Stream)Synchronize",
+      "message": "Kernel launches with no error check: bad launch configs fail silently and the error surfaces later at an unrelated call.",
+      "fix": "After each launch call CUDA_CHECK(cudaGetLastError()) (and synchronize in debug builds); in PyTorch extensions use C10_CUDA_KERNEL_LAUNCH_CHECK().",
+      "see": "cuda-kernels.md",
+      "examples": {
+        "path": "csrc/add.cu",
+        "bad": "void launch(float* x, int n) {\n  add<<<(n + 255) / 256, 256>>>(x, n);\n}",
+        "good": "void launch(float* x, int n) {\n  add<<<(n + 255) / 256, 256>>>(x, n);\n  CUDA_CHECK(cudaGetLastError());\n}"
+      }
+    },
+    {
+      "id": "hf-trust-remote-code",
+      "severity": "medium",
+      "files": "\\.py$",
+      "match": "\\btrust_remote_code\\s*=\\s*True\\b",
+      "message": "trust_remote_code=True runs Python from the model repository at load time: an unreviewed or updated repo executes on your GPU host.",
+      "fix": "Prefer models supported natively by the library; otherwise review the code and pin revision='<commit sha>' so it cannot change under you.",
+      "when": "from_pretrained|AutoModel|AutoTokenizer|pipeline\\(",
+      "unless": "revision\\s*=\\s*['\"][0-9a-f]{40}['\"]",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "serve/load_model.py",
+        "bad": "model = AutoModelForCausalLM.from_pretrained(name, trust_remote_code=True)",
+        "good": "model = AutoModelForCausalLM.from_pretrained(name, trust_remote_code=True, revision='0123456789abcdef0123456789abcdef01234567')"
+      }
+    },
+    {
+      "id": "jax-prng-key-reused",
+      "severity": "medium",
+      "files": "\\.py$",
+      "when": "jax",
+      "match": "\\bjax\\.random\\.(?!split\\b|fold_in\\b|key\\b|PRNGKey\\b|key_data\\b|wrap_key_data\\b)\\w+\\(\\s*(\\w+)\\s*,[^\\n]{0,160}\\n(?:(?![^\\n]{0,160}(?:\\b\\1\\b[^\\n=]{0,80}=|\\bdef\\b|\\blambda\\b|\\bfor\\b))[^\\n]{0,160}\\n){0,6}[^\\n]{0,160}\\bjax\\.random\\.(?!split\\b|fold_in\\b|key\\b|PRNGKey\\b)\\w+\\(\\s*\\1\\s*,",
+      "message": "The same JAX PRNG key feeds two random calls: both draw identical numbers (e.g. equal dropout masks or initialisations) with no error.",
+      "fix": "Split before each use: key, k1, k2 = jax.random.split(key, 3); pass k1 and k2 to the two calls (or fold_in(key, i) per step).",
+      "see": "jax-xla.md",
+      "examples": {
+        "path": "train/init.py",
+        "bad": "import jax\nkey = jax.random.key(0)\nw1 = jax.random.normal(key, (512, 512))\nw2 = jax.random.normal(key, (512, 10))",
+        "good": "import jax\nkey = jax.random.key(0)\nk1, k2 = jax.random.split(key)\nw1 = jax.random.normal(k1, (512, 512))\nw2 = jax.random.normal(k2, (512, 10))"
+      }
+    },
+    {
+      "id": "torch-cuda-amp-deprecated",
+      "severity": "low",
+      "files": "\\.py$",
+      "match": "\\btorch\\.cuda\\.amp\\.(autocast|GradScaler)\\b|^[ \\t]*from[ \\t]+torch\\.cuda\\.amp[ \\t]+import\\b",
+      "message": "torch.cuda.amp.autocast/GradScaler are deprecated aliases: they warn on every use and tie the code to CUDA, so CPU tests and other backends break.",
+      "fix": "Use the device-generic API: torch.amp.autocast(device_type=\"cuda\", dtype=torch.bfloat16) and torch.amp.GradScaler(\"cuda\"), with the device taken from a parameter.",
+      "see": "pytorch-gpu.md",
+      "examples": {
+        "path": "train.py",
+        "bad": "scaler = torch.cuda.amp.GradScaler()\nwith torch.cuda.amp.autocast():\n    loss = model(x).loss",
+        "good": "scaler = torch.amp.GradScaler(\"cuda\")\nwith torch.amp.autocast(device_type=\"cuda\", dtype=torch.float16):\n    loss = model(x).loss"
+      }
+    },
+    {
+      "id": "fp16-weights-trained-without-master",
+      "severity": "medium",
+      "files": "\\.py$",
+      "when": "\\.backward\\(",
+      "match": "^[ \\t]*[\\w.]{1,80}[ \\t]*=[ \\t]*[\\w.()]{1,120}\\.half\\(\\)[ \\t]*$|^[ \\t]*model[\\w.]{0,40}\\.half\\(\\)[ \\t]*$",
+      "unless": "GradScaler|autocast|master_weights|bf16|bfloat16|mixed_precision",
+      "message": "Model weights cast to fp16 and trained directly: small updates round to zero and Adam's epsilon underflows, so training stalls or turns NaN.",
+      "fix": "Keep fp32 weights and use torch.amp.autocast (bf16 on Ampere+), or fp16 autocast with torch.amp.GradScaler(\"cuda\"); never .half() the trained model.",
+      "see": "floating-point.md",
+      "examples": {
+        "path": "train.py",
+        "bad": "model = Net().cuda().half()\nopt = torch.optim.AdamW(model.parameters())\nloss = model(x).sum()\nloss.backward()\nopt.step()",
+        "good": "model = Net().cuda()\nopt = torch.optim.AdamW(model.parameters())\nwith torch.amp.autocast(device_type=\"cuda\", dtype=torch.bfloat16):\n    loss = model(x).sum()\nloss.backward()\nopt.step()"
+      }
+    },
+    {
+      "id": "nccl-transport-disabled",
+      "severity": "medium",
+      "files": "(\\.(sh|bash|slurm|sbatch|py|ya?ml|env)$|(^|/)Dockerfile$)",
+      "match": "\\bNCCL_(?:IB|P2P|NVLS|SHM)_DISABLE['\\\"]?\\]?\\s*(?:[=:,]|\\n\\s*value\\s*:)\\s*['\\\"]?1\\b",
+      "message": "NCCL InfiniBand/P2P/NVLS/SHM transport disabled: collectives fall back to slower paths, so multi-GPU throughput drops silently while jobs still pass.",
+      "fix": "Remove the override; debug the real cause with NCCL_DEBUG=INFO (and NCCL_DEBUG_SUBSYS=INIT,NET), fix NCCL_SOCKET_IFNAME/IB HCA, and measure with nccl-tests before and after.",
+      "see": "pytorch-gpu.md",
+      "examples": {
+        "path": "jobs/train.sbatch",
+        "bad": "#!/bin/bash\nexport NCCL_IB_DISABLE=1\nexport NCCL_P2P_DISABLE=1\nsrun torchrun train.py",
+        "good": "#!/bin/bash\nexport NCCL_DEBUG=INFO\nsrun torchrun train.py"
+      },
+      "unless": "RTX\\s*[0-9]|GeForce|check_cuda_p2p|p2p_ib_support|nccl-tests|all_reduce_perf"
+    }
+  ]
+}

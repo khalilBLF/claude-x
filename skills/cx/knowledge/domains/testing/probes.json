@@ -1,0 +1,188 @@
+{
+  "domain": "testing",
+  "probes": [
+    {
+      "id": "focused-test-committed",
+      "severity": "medium",
+      "files": "^(?!(?:.*/)?fixtures?/)(?:.*[.-](test|spec)\\.(m?[jt]sx?)$|(?:.*/)?(tests?|__tests__|e2e)/.*\\.(m?[jt]sx?)$)",
+      "tests": true,
+      "match": "\\b(it|test|describe|context|suite)\\.only(?:\\.each)?[(\\x60]|^\\s*(fit|fdescribe)\\(",
+      "message": "Focused test (.only/fit) committed: the runner executes only this block and the rest of the suite silently stops guarding the code.",
+      "fix": "Remove .only before committing; enforce with --forbid-only (Playwright/Mocha) or a lint rule (no-focused-tests) in CI.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/cart/cart.test.ts",
+        "bad": "describe.only('cart totals', () => {\n  it('sums lines', () => { expect(total(lines)).toBe(300); });\n});",
+        "good": "describe('cart totals', () => {\n  it('sums lines', () => { expect(total(lines)).toBe(300); });\n});"
+      }
+    },
+    {
+      "id": "fixed-sleep-in-test",
+      "severity": "medium",
+      "files": "^(?!(?:.*/)?fixtures?/)(?:.*[.-](test|spec)\\.(m?[jt]sx?)$|(?:.*/)?(tests?|__tests__|e2e)/.*\\.(m?[jt]sx?|py)$|(?:.*/)?test_[^/]+\\.py$|.*_test\\.(py|go)$)",
+      "tests": true,
+      "match": "^(?![ \\t]*(?://|#|\\*))[^\\n]{0,200}?(?:\\.waitForTimeout\\(|new Promise\\(\\s*\\(?\\s*\\w+\\s*\\)?\\s*=>\\s*\\{?\\s*setTimeout\\(\\s*(?:\\w+|\\(\\)\\s*=>\\s*\\w+\\(\\s*\\))\\s*,\\s*(?:[5-9]\\d|\\d{3,})\\b(?!\\s*[*+])|\\bawait\\s+(?:sleep|delay)\\(\\s*(?:[5-9]\\d|\\d{3,})\\s*\\)|\\btime\\.sleep\\(\\s*\\d*\\.?\\d+\\s*\\)|\\bawait\\s+asyncio\\.sleep\\(\\s*(?:0?\\.\\d*[1-9]|[1-9])|\\btime\\.Sleep\\()",
+      "unless": "useFakeTimers|synctest|freezegun|time_machine",
+      "message": "Fixed sleep in a test: too short on a slow CI runner (flaky), too long everywhere else (slow suite), and it hides the real wait condition.",
+      "fix": "Wait on the condition: Playwright web-first assertions, expect.poll / vi.waitFor, polling helper with a deadline, or fake time (synctest in Go).",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "e2e/checkout.spec.ts",
+        "bad": "await page.getByRole('button', { name: 'Pay' }).click();\nawait page.waitForTimeout(3000);\nexpect(await page.textContent('.status')).toBe('Paid');",
+        "good": "await page.getByRole('button', { name: 'Pay' }).click();\nawait expect(page.getByRole('status')).toHaveText('Paid');"
+      }
+    },
+    {
+      "id": "unawaited-resolves-rejects",
+      "severity": "medium",
+      "files": "^(?!(?:.*/)?fixtures?/)(?:.*[.-](test|spec)\\.(m?[jt]sx?)$|(?:.*/)?(tests?|__tests__|e2e)/.*\\.(m?[jt]sx?)$)",
+      "tests": true,
+      "match": "^(?!\\s*(await|return)\\b)\\s*expect\\([^;\\n]{0,200}\\)\\.(resolves|rejects)\\.|^(?!\\s*(await|return)\\b)\\s*expect\\.(poll|element)\\([^\\n]{0,200}\\)\\.(?:not\\.)?\\w+\\([^\\n]{0,120}\\)[ \\t]*;?[ \\t]*$",
+      "message": "Async assertion (resolves/rejects, expect.poll, expect.element) not awaited: the test can end before it runs and pass when the promise is wrong.",
+      "fix": "await expect(promise).resolves.toEqual(...) / await expect.poll(fn).toBe(x) (or return it); enable no-floating-promises / vitest valid-expect lint.",
+      "see": "MODULE.md#failure-catalog",
+      "examples": {
+        "path": "src/refunds/refund.test.ts",
+        "bad": "it('rejects refunds above the captured amount', async () => {\n  expect(refund(order, 5000)).rejects.toThrow('exceeds');\n});",
+        "good": "it('rejects refunds above the captured amount', async () => {\n  await expect(refund(order, 5000)).rejects.toThrow('exceeds');\n});"
+      }
+    },
+    {
+      "id": "unawaited-async-property",
+      "severity": "medium",
+      "files": "^(?!(?:.*/)?fixtures?/)(?:.*[.-](test|spec)\\.(m?[jt]sx?)$|(?:.*/)?(tests?|__tests__|e2e)/.*\\.(m?[jt]sx?)$)",
+      "tests": true,
+      "match": "^(?!\\s*(await|return)\\b)\\s*fc\\.assert\\(\\s*fc\\.asyncProperty\\(",
+      "message": "fc.assert over an async property is not awaited: failures are never reported and the property test always passes.",
+      "fix": "await fc.assert(fc.asyncProperty(...)) (fast-check 5 makes every property async, so await every fc.assert).",
+      "see": "techniques.md",
+      "examples": {
+        "path": "src/codec/codec.test.ts",
+        "bad": "test('round trip', () => {\n  fc.assert(fc.asyncProperty(fc.string(), async (s) => (await decode(await encode(s))) === s));\n});",
+        "good": "test('round trip', async () => {\n  await fc.assert(fc.asyncProperty(fc.string(), async (s) => (await decode(await encode(s))) === s));\n});"
+      }
+    },
+    {
+      "id": "expect-in-catch-without-assertion-count",
+      "severity": "medium",
+      "tests": true,
+      "files": "^(?!(?:.*/)?fixtures?/)(?:.*[.-](test|spec)\\.(m?[jt]sx?)$|(?:.*/)?(tests?|__tests__|e2e)/.*\\.(m?[jt]sx?)$)",
+      "match": "\\btry\\s*\\{(?:(?!\\bexpect\\b|\\bassert\\b|\\bfail\\(|\\bthrow\\b|\\bcatch\\b)[\\s\\S]){0,800}?\\}\\s*catch\\s*\\(\\s*\\w+(?:\\s*:\\s*\\w+)?\\s*\\)\\s*\\{\\s*expect\\(",
+      "unless": "expect\\.assertions\\(|expect\\.hasAssertions\\(",
+      "message": "Assertion only inside catch: if the code stops throwing, catch never runs and the test passes without checking anything.",
+      "fix": "Assert the failure directly: await expect(fn()).rejects.toThrow(...) / expect(() => fn()).toThrow(...), or add expect.assertions(n).",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/refund.test.ts",
+        "bad": "test('rejects refund above captured amount', async () => {\n  try {\n    await refund(order, 5000);\n  } catch (e) {\n    expect(e.code).toBe('AMOUNT_TOO_HIGH');\n  }\n});",
+        "good": "test('rejects refund above captured amount', async () => {\n  await expect(refund(order, 5000)).rejects.toMatchObject({ code: 'AMOUNT_TOO_HIGH' });\n});"
+      }
+    },
+    {
+      "id": "vi-mock-not-top-level",
+      "severity": "medium",
+      "tests": true,
+      "files": "^(?!(?:.*/)?fixtures?/)(?:.*[.-](test|spec)\\.(m?[jt]sx?)$|(?:.*/)?(tests?|__tests__|e2e)/.*\\.(m?[jt]sx?)$)",
+      "match": "^[ \\t]+vi\\.(?:mock|unmock|hoisted)\\(",
+      "message": "vi.mock/vi.hoisted inside a block or describe: it is hoisted and runs first anyway, so the test reads wrong; Vitest 5 throws on it.",
+      "fix": "Move vi.mock/vi.unmock/vi.hoisted to the top level of the file; use vi.doMock for a per-test mock, or change the mock's return value inside the test.",
+      "see": "runner-upgrades.md",
+      "examples": {
+        "path": "src/pay/pay.test.ts",
+        "bad": "import { describe, it, vi } from 'vitest';\ndescribe('pay', () => {\n  vi.mock('./gateway');\n  it('charges once', async () => { await pay(order); });\n});",
+        "good": "import { describe, it, vi } from 'vitest';\nvi.mock('./gateway');\ndescribe('pay', () => {\n  it('charges once', async () => { await pay(order); });\n});"
+      }
+    },
+    {
+      "id": "snapshot-auto-update-script",
+      "severity": "medium",
+      "files": "(^|/)package\\.json$|\\.github/workflows/.*\\.ya?ml$|(^|/)Makefile$",
+      "match": "\\b(vitest|jest)\\b[^\"\\n]{0,120}\\s(-u|--update|--updateSnapshot)\\b",
+      "message": "Test script or CI updates snapshots automatically: every regression is written into the snapshot and the suite stays green.",
+      "fix": "Remove -u/--update from scripts and CI; update snapshots only locally, reviewing each diff (CI should fail on obsolete or new snapshots).",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "package.json",
+        "bad": "{ \"scripts\": { \"test\": \"vitest run -u\" } }",
+        "good": "{ \"scripts\": { \"test\": \"vitest run\", \"test:update\": \"echo review diffs then run: npx vitest\" } }"
+      }
+    },
+    {
+      "id": "pass-with-no-tests",
+      "severity": "medium",
+      "files": "(^|/)package\\.json$|(vitest|jest)\\.config\\.(m?[jt]s|json)$|\\.github/workflows/.*\\.ya?ml$",
+      "match": "passWithNoTests['\"]?\\s*[:=]\\s*true|--passWithNoTests\\b",
+      "message": "passWithNoTests turns 'found 0 tests' into success: a broken glob or moved config makes CI green while running nothing.",
+      "fix": "Remove the flag; fix include patterns or config location so the runner finds the tests, and let 0 tests fail the job.",
+      "see": "MODULE.md#failure-catalog",
+      "examples": {
+        "path": "vitest.config.ts",
+        "bad": "export default defineConfig({ test: { passWithNoTests: true, environment: 'node' } });",
+        "good": "export default defineConfig({ test: { include: ['src/**/*.test.ts'], environment: 'node' } });"
+      }
+    },
+    {
+      "id": "pytest-raises-bare-exception",
+      "severity": "medium",
+      "tests": true,
+      "files": "(^|/)test_[^/]+\\.py$|_test\\.py$|(^|/)tests?/.*\\.py$",
+      "match": "pytest\\.raises\\(\\s*(Exception|BaseException)\\s*\\)",
+      "message": "pytest.raises(Exception) passes on any error, including a TypeError or typo in the test itself, so the expected failure is never checked.",
+      "fix": "Raise and expect the specific exception class, and pin the message with match=... when the class is broad.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "tests/test_refund.py",
+        "bad": "def test_refund_above_capture():\n    with pytest.raises(Exception):\n        refund(order, 5000)",
+        "good": "def test_refund_above_capture():\n    with pytest.raises(RefundError, match='above captured'):\n        refund(order, 5000)"
+      }
+    },
+    {
+      "id": "pytest-asyncio-event-loop-fixture",
+      "severity": "medium",
+      "tests": true,
+      "files": "(^|/)test_[^/]+\\.py$|_test\\.py$|(^|/)tests?/.*\\.py$|(^|/)conftest\\.py$",
+      "when": "asyncio",
+      "match": "^[ \\t]*def event_loop\\(|^[ \\t]*(?:async[ \\t]+)?def test_\\w+\\([^)\\n]{0,200}\\bevent_loop\\b(?!_)",
+      "message": "Uses the event_loop fixture that pytest-asyncio 1.0 removed: tests error with 'fixture not found' or run on a loop the plugin never uses.",
+      "fix": "Delete the event_loop fixture; set the loop with @pytest.mark.asyncio(loop_scope='session') and asyncio_default_fixture_loop_scope; inside, use asyncio.get_running_loop().",
+      "see": "runner-upgrades.md",
+      "examples": {
+        "path": "tests/conftest.py",
+        "bad": "import asyncio, pytest\n\n@pytest.fixture(scope='session')\ndef event_loop():\n    loop = asyncio.new_event_loop()\n    yield loop\n    loop.close()",
+        "good": "import pytest\n# pyproject: asyncio_default_fixture_loop_scope = 'session'\n@pytest.fixture(scope='session')\nasync def db():\n    yield await connect()"
+      }
+    },
+    {
+      "id": "fake-timers-never-restored",
+      "severity": "low",
+      "tests": true,
+      "files": "^(?!(?:.*/)?fixtures?/)(?:.*[.-](test|spec)\\.(m?[jt]sx?)$|(?:.*/)?(tests?|__tests__|e2e)/.*\\.(m?[jt]sx?)$)",
+      "match": "(?:^[ \\t]*|=>\\s*\\{?\\s*|;[ \\t]*)(?:vi|jest)\\.useFakeTimers\\(",
+      "unless": "useRealTimers",
+      "message": "Fake timers switched on but never restored: later tests in the file run on frozen time and fail or pass for the wrong reason.",
+      "fix": "Pair vi/jest.useFakeTimers() with useRealTimers() in afterEach (or scope fake time to one test).",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "src/session.test.ts",
+        "bad": "beforeEach(() => {\n  vi.useFakeTimers();\n  vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));\n});",
+        "good": "beforeEach(() => {\n  vi.useFakeTimers();\n  vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));\n});\nafterEach(() => vi.useRealTimers());"
+      }
+    },
+    {
+      "id": "playwright-unawaited-assertion",
+      "severity": "medium",
+      "tests": true,
+      "files": "\\.(m?[jt]sx?)$",
+      "when": "@playwright/test",
+      "match": "^(?![ \\t]*(?:await|return)\\b)[ \\t]*expect(?:\\.soft)?\\([^;\\n]{0,160}\\)\\.(?:not\\.)?to(?:BeVisible|BeHidden|BeAttached|BeEnabled|BeDisabled|BeEditable|BeChecked|BeFocused|BeInViewport|BeEmpty|HaveText|ContainText|HaveValues?|HaveAttribute|HaveClass|HaveCount|HaveCSS|HaveId|HaveRole|HaveAccessibleName|HaveURL|HaveTitle|HaveScreenshot|MatchAriaSnapshot)\\(",
+      "message": "Playwright web-first assertion without await: it never retries or fails the test, so the check is skipped and the next step races the UI.",
+      "fix": "await expect(locator).toBeVisible() (every locator/page matcher is async); enable @typescript-eslint/no-floating-promises or eslint-plugin-playwright missing-playwright-await.",
+      "see": "playwright-e2e.md",
+      "examples": {
+        "path": "e2e/checkout.spec.ts",
+        "bad": "import { test, expect } from '@playwright/test';\ntest('pay', async ({ page }) => {\n  await page.getByRole('button', { name: 'Pay' }).click();\n  expect(page.getByRole('status')).toHaveText('Paid');\n});",
+        "good": "import { test, expect } from '@playwright/test';\ntest('pay', async ({ page }) => {\n  await page.getByRole('button', { name: 'Pay' }).click();\n  await expect(page.getByRole('status')).toHaveText('Paid');\n});"
+      }
+    }
+  ]
+}

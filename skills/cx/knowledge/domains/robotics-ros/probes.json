@@ -1,0 +1,187 @@
+{
+  "domain": "robotics-ros",
+  "probes": [
+    {
+      "id": "blocking-call-in-callback",
+      "severity": "medium",
+      "files": "^(?!(?:.*/)?[\\w-]*_tests?/).*\\.(py|cpp|cc|cxx|hpp)$",
+      "when": "rclpy|rclcpp",
+      "match": "self\\.\\w*(?:cli|client)\\w*\\.call\\(|def \\w*(?:callback|_cb|on_\\w+)\\s*\\([^)\\n]*\\)[^:\\n]*:(?:(?!\\n\\s*def )[\\s\\S]){0,800}?rclpy\\.spin_until_future_complete\\(\\s*self\\b|spin_until_future_complete\\(\\s*(?:this->get_node_base_interface\\(\\)|shared_from_this\\(\\))|async_send_request\\([^;]{0,120}\\)\\s*\\.get\\(\\)",
+      "unless": "AsyncNode|MultiThreadedExecutor|ReentrantCallbackGroup",
+      "message": "Blocking wait for a service/action inside a node: on the executor that must deliver the reply this deadlocks (sync call, spin, or future.get()).",
+      "fix": "Use call_async/async_send_request with a done callback, or put the client in its own callback group on a MultiThreadedExecutor.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "my_pkg/my_pkg/arm_node.py",
+        "bad": "import rclpy\nclass Arm(Node):\n    def on_button(self, msg):\n        res = self.home_cli.call(Trigger.Request())\n",
+        "good": "import rclpy\nclass Arm(Node):\n    def on_button(self, msg):\n        fut = self.home_cli.call_async(Trigger.Request())\n        fut.add_done_callback(self.on_home)\n"
+      }
+    },
+    {
+      "id": "sleep-in-callback",
+      "severity": "medium",
+      "files": "^(?!(?:.*/)?[\\w-]*_tests?/).*\\.py$",
+      "when": "rclpy",
+      "match": "def \\w*(callback|_cb|on_\\w+)\\s*\\([^)]*\\):(?:(?!\\n\\s*def )[\\s\\S]){0,600}?time\\.sleep\\(",
+      "unless": "AsyncNode",
+      "message": "time.sleep inside a ROS callback blocks the executor: timers, subscriptions and services of this node stall, including safety stops.",
+      "fix": "Drive delays with a timer or a timer-based state machine; in a Lyrical AsyncNode use await self.get_clock().sleep(...).",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/bot/bot/driver.py",
+        "bad": "import rclpy, time\nclass D(Node):\n    def on_cmd(self, msg):\n        self.pub.publish(msg)\n        time.sleep(0.5)\n",
+        "good": "import rclpy\nclass D(Node):\n    def on_cmd(self, msg):\n        self.pub.publish(msg)\n        self.timer = self.create_timer(0.5, self.after)\n"
+      }
+    },
+    {
+      "id": "sensor-sub-default-qos",
+      "severity": "medium",
+      "files": "^(?!(?:.*/)?[\\w-]*_tests?/).*\\.(py|cpp|cc|cxx|hpp)$",
+      "match": "create_subscription\\(\\s*(?:LaserScan|PointCloud2|Image|CompressedImage|Imu)\\s*,[^\\n]{0,120},\\s*(?:qos_profile\\s*=\\s*)?(?:\\d+|QoSProfile\\(\\s*depth\\s*=\\s*\\d+\\s*\\))\\s*\\)|create_subscription<sensor_msgs::msg::(?:LaserScan|PointCloud2|Image|CompressedImage|Imu)>\\(\\s*[^,\\n]{1,60},\\s*(?:\\d+|rclcpp::QoS\\(\\s*\\d+\\s*\\))\\s*,",
+      "unless": "qos_profile_sensor_data|SensorDataQoS|BEST_EFFORT|best_effort",
+      "message": "Sensor topic subscribed with default reliable QoS: drivers and Gazebo publishing best effort deliver nothing, silently.",
+      "fix": "Subscribe with qos_profile_sensor_data (rclpy) or rclcpp::SensorDataQoS(); check both ends with ros2 topic info -v.",
+      "see": "MODULE.md#failure-catalog",
+      "examples": {
+        "path": "perception/perception/scan_filter.py",
+        "bad": "self.sub = self.create_subscription(LaserScan, 'scan', self.on_scan, 10)",
+        "good": "self.sub = self.create_subscription(LaserScan, 'scan', self.on_scan, qos_profile_sensor_data)"
+      }
+    },
+    {
+      "id": "map-sub-volatile",
+      "severity": "medium",
+      "files": "^(?!(?:.*/)?[\\w-]*_tests?/).*\\.(py|cpp|cc|cxx|hpp)$",
+      "match": "create_subscription\\(\\s*OccupancyGrid\\s*,[^\\n]{0,120},\\s*\\d+\\s*\\)|create_subscription<nav_msgs::msg::OccupancyGrid>\\(\\s*[^,\\n]{1,60},\\s*\\d+\\s*,",
+      "unless": "TRANSIENT_LOCAL|transient_local",
+      "message": "Map subscribed with volatile durability: a node started after map_server never receives the latched map.",
+      "fix": "Use reliable + transient local QoS for /map: rclcpp::QoS(1).reliable().transient_local(), or a QoSProfile with TRANSIENT_LOCAL.",
+      "see": "MODULE.md#failure-catalog",
+      "examples": {
+        "path": "src/planner_node.cpp",
+        "bad": "map_sub_ = create_subscription<nav_msgs::msg::OccupancyGrid>(\"map\", 10, cb);",
+        "good": "map_sub_ = create_subscription<nav_msgs::msg::OccupancyGrid>(\"map\", rclcpp::QoS(1).reliable().transient_local(), cb);"
+      }
+    },
+    {
+      "id": "tf-lookup-now-no-timeout",
+      "severity": "medium",
+      "files": "^(?!(?:.*/)?[\\w-]*_tests?/).*\\.(py|cpp|cc|cxx|hpp)$",
+      "match": "lookup_transform\\([^\\n]{0,200}(?:get_clock\\(\\)\\.now\\(\\)|,\\s*now)\\s*\\)|lookupTransform\\([^;]{0,200}(?:this->)?now\\(\\)\\s*\\)\\s*;",
+      "message": "Transform looked up at now() with no timeout: TF always lags, so this throws extrapolation errors and the node drops data.",
+      "fix": "Look up at the message stamp (or Time()/TimePointZero for latest) with a timeout, and catch TransformException.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "src/fuse.cpp",
+        "bad": "auto t = buffer_->lookupTransform(\"map\", \"base_link\", this->now());",
+        "good": "auto t = buffer_->lookupTransform(\"map\", \"base_link\", msg->header.stamp, rclcpp::Duration::from_seconds(0.05));"
+      }
+    },
+    {
+      "id": "gz-launch-without-sim-time",
+      "severity": "medium",
+      "files": "\\.launch\\.py$",
+      "when": "ros_gz_sim|gz_sim\\.launch|gz_args|gazebo_ros",
+      "match": "\\bNode\\(",
+      "unless": "use_sim_time",
+      "message": "Simulation launch starts nodes without use_sim_time: they mix wall time with /clock and TF reports old data or extrapolation errors.",
+      "fix": "Pass {'use_sim_time': True} (or a LaunchConfiguration) to every Node, and bridge /clock from Gazebo.",
+      "see": "MODULE.md#inspect-first",
+      "examples": {
+        "path": "bringup/launch/sim.launch.py",
+        "bad": "gz = IncludeLaunchDescription(src, launch_arguments={'gz_args': 'empty.sdf'}.items())\nrsp = Node(package='robot_state_publisher', executable='robot_state_publisher')",
+        "good": "gz = IncludeLaunchDescription(src, launch_arguments={'gz_args': 'empty.sdf'}.items())\nrsp = Node(package='robot_state_publisher', executable='robot_state_publisher', parameters=[{'use_sim_time': True}])"
+      }
+    },
+    {
+      "id": "urdf-collision-without-inertial",
+      "severity": "medium",
+      "files": "\\.(urdf|xacro)$",
+      "when": "<gazebo|gz_ros2_control|gz-sim",
+      "match": "<link\\s+name=\\\"[^\\\"]+\\\"\\s*>(?:(?!<inertial|<xacro:\\w{0,30}inerti|</link>)[\\s\\S]){0,2000}?<collision\\b(?:(?!<inertial|<xacro:\\w{0,30}inerti|</link>)[\\s\\S]){0,2000}</link>",
+      "message": "Link with collision but no inertial in a simulated robot: Gazebo drops or lumps it, so wheels vanish or the robot sinks and jitters.",
+      "fix": "Add <inertial> with real mass and the box/cylinder/sphere inertia formulas (xacro macro), centre of mass in its <origin>.",
+      "see": "urdf-sim-moveit.md",
+      "examples": {
+        "path": "description/urdf/robot.urdf.xacro",
+        "bad": "<robot><gazebo/>\n<link name=\"wheel_l\">\n  <collision><geometry><cylinder radius=\"0.03\" length=\"0.02\"/></geometry></collision>\n</link></robot>",
+        "good": "<robot><gazebo/>\n<link name=\"wheel_l\">\n  <collision><geometry><cylinder radius=\"0.03\" length=\"0.02\"/></geometry></collision>\n  <inertial><mass value=\"0.05\"/><inertia ixx=\"1.3e-5\" iyy=\"1.3e-5\" izz=\"2.3e-5\" ixy=\"0\" ixz=\"0\" iyz=\"0\"/></inertial>\n</link></robot>"
+      }
+    },
+    {
+      "id": "removed-humble-headers",
+      "severity": "medium",
+      "files": "\\.(cpp|cc|cxx|hpp|h)$",
+      "match": "#include\\s*[<\\\"](tf2_(geometry_msgs|eigen|kdl|sensor_msgs|bullet)/tf2_\\w+\\.h|rclcpp/qos_event\\.hpp)[>\\\"]",
+      "message": "Header removed in Jazzy: the package builds on Humble only and fails to compile on Jazzy and Lyrical.",
+      "fix": "Include the .hpp header (tf2_geometry_msgs/tf2_geometry_msgs.hpp) and rclcpp/event_handler.hpp instead of qos_event.hpp.",
+      "see": "urdf-sim-moveit.md",
+      "examples": {
+        "path": "src/localizer.cpp",
+        "bad": "#include <tf2_geometry_msgs/tf2_geometry_msgs.h>",
+        "good": "#include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>"
+      }
+    },
+    {
+      "id": "pid-integral-no-windup",
+      "severity": "medium",
+      "files": "\\.(c|cc|cpp|h|hpp|ino|py)$",
+      "when": "pid|PID|\\bki\\b|\\bKi\\b",
+      "match": "\\b(?:m_|_)?(?:integral|i_term|iTerm|i_sum|iSum|err_sum|error_sum|errSum|errorSum|sum_error|sumError|integrator)_?\\s*\\+=\\s*[^;\\n]{1,80}",
+      "unless": "clamp|constrain|windup|saturat|fminf|fmaxf|std::min|std::max|\\bmin\\(|\\bmax\\(|_LIMIT|i_max|imax|i_min",
+      "message": "PID integrator accumulates with no clamp: during saturation or stall it winds up, then the wheel overshoots or lurches when freed.",
+      "fix": "Integrate only while the output is not saturated (or clamp the integral), and reset it when the motor is disabled or the watchdog trips.",
+      "see": "micro-ros-motor-control.md",
+      "examples": {
+        "path": "firmware/src/pid.cpp",
+        "bad": "float pid(float sp, float pv) {\n  float e = sp - pv;\n  integral += e * dt;\n  return kp * e + ki * integral;\n}",
+        "good": "float pid(float sp, float pv) {\n  float e = sp - pv;\n  integral = constrain(integral + e * dt, -I_LIMIT, I_LIMIT);\n  return kp * e + ki * integral;\n}"
+      }
+    },
+    {
+      "id": "ros2-control-handle-get-value",
+      "severity": "medium",
+      "files": "\\.(cpp|cc|cxx|hpp|h)$",
+      "when": "hardware_interface|controller_interface",
+      "match": "\\.\\s*get_value\\(\\s*\\)|std::vector<hardware_interface::(?:State|Command)Interface>\\s+\\w+::export_(?:state|command)_interfaces\\(\\s*\\)|hardware_interface::(?:State|Command)Interface\\([^;]{1,160},\\s*&\\w+|\\.set_value\\(\\s*-?\\d+\\s*\\)",
+      "message": "ros2_control handle/export API removed in Lyrical: no-arg get_value(), export_*_interfaces() overrides, double* handles; set_value(0) on a double throws.",
+      "fix": "Let the framework export from the <ros2_control> tag; use get_state/set_state, get_optional() and set_value(0.0); check set_value()'s bool.",
+      "see": "ros2-control-hardware-rt.md",
+      "examples": {
+        "path": "src/my_controller.cpp",
+        "bad": "#include \"controller_interface/controller_interface.hpp\"\nauto upd = [&]() {\n  double pos = state_interfaces_[0].get_value();\n  command_interfaces_[0].set_value(pos + step);\n};",
+        "good": "#include \"controller_interface/controller_interface.hpp\"\nauto upd = [&]() {\n  auto pos = state_interfaces_[0].get_optional();\n  if (!pos || !command_interfaces_[0].set_value(*pos + step)) { return; }\n};"
+      }
+    },
+    {
+      "id": "xacro-command-without-parametervalue",
+      "severity": "low",
+      "files": "\\.launch\\.py$",
+      "match": "['\\\"]robot_description['\\\"]\\s*:\\s*Command\\(",
+      "message": "robot_description from a raw xacro Command(): launch YAML-parses the URDF, so a ': ' anywhere fails launch and ' #' silently truncates it.",
+      "fix": "Wrap it: {'robot_description': ParameterValue(Command(['xacro ', xacro_file]), value_type=str)} (from launch_ros.parameter_descriptions).",
+      "see": "MODULE.md#failure-catalog",
+      "examples": {
+        "path": "bringup/launch/robot.launch.py",
+        "bad": "rsp = Node(package='robot_state_publisher', executable='robot_state_publisher',\n    parameters=[{'robot_description': Command(['xacro ', xacro_file])}])",
+        "good": "rsp = Node(package='robot_state_publisher', executable='robot_state_publisher',\n    parameters=[{'robot_description': ParameterValue(Command(['xacro ', xacro_file]), value_type=str)}])"
+      }
+    },
+    {
+      "id": "removed-controller-params",
+      "severity": "medium",
+      "files": "^(?!(?:.*/)?[^/]*joint_limits[^/]*$).*\\.ya?ml$",
+      "when": "ros__parameters",
+      "match": "^\\s*(?:[\\w.]*\\.)?(?:has_(?:velocity|acceleration|jerk)_limits|use_stamped_vel|start_with_holding|open_loop_control|enable_feedforward|action_execution_timeout)\\s*:",
+      "unless": "^\\s*joint_limits\\s*:",
+      "message": "ros2_controllers parameter that no longer exists (Jazzy/Kilted/Lyrical): it is silently ignored, so limits, stamping or holding are not what the YAML says.",
+      "fix": "Jazzy+: limits off = .NAN, cmd_vel is TwistStamped, interpolate_from_desired_state; Kilted+: feedforward_gain; Lyrical: drop action_execution_timeout.",
+      "see": "nav2-control-fusion.md",
+      "examples": {
+        "path": "bringup/config/controllers.yaml",
+        "bad": "diff_drive_controller:\n  ros__parameters:\n    use_stamped_vel: false\n    linear.x.has_velocity_limits: true\n",
+        "good": "diff_drive_controller:\n  ros__parameters:\n    linear.x.max_velocity: 0.5\n    linear.x.min_velocity: .NAN\n"
+      }
+    }
+  ]
+}

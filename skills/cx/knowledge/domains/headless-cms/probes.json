@@ -1,0 +1,157 @@
+{
+  "domain": "headless-cms",
+  "probes": [
+    {
+      "id": "payload-local-api-user-no-override",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?)$",
+      "when": "payload",
+      "match": "payload\\.(find|findByID|findGlobal|count|update|delete|create)\\(\\s*\\{[^;]{0,500}?(\\buser\\s*:\\s*(req|request|args|ctx|context)\\.user\\s*[,}\\n]|[{,]\\s*user\\s*[,}])",
+      "unless": "overrideAccess",
+      "message": "Payload 3 Local API ignores the passed user unless overrideAccess is false: access control is skipped and every document is returned.",
+      "fix": "Pass overrideAccess: false together with user on every Local API call made for a request (explicit in v3 and v4).",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/app/(app)/account/page.tsx",
+        "bad": "const orders = await payload.find({ collection: 'orders', user: req.user, depth: 0 })",
+        "good": "const orders = await payload.find({ collection: 'orders', user: req.user, overrideAccess: false, depth: 0 })"
+      }
+    },
+    {
+      "id": "payload-auth-collection-public-read",
+      "severity": "high",
+      "files": "\\.(m?[jt]s)$",
+      "when": "CollectionConfig|buildConfig|payload",
+      "match": "\\bauth\\s*:\\s*(true|\\{)[\\s\\S]{0,800}?\\bread\\s*:\\s*\\(\\)\\s*=>\\s*true|\\bread\\s*:\\s*\\(\\)\\s*=>\\s*true[\\s\\S]{0,800}?\\bauth\\s*:\\s*(true|\\{)",
+      "message": "An auth-enabled Payload collection has read: () => true: anyone can list users with emails and roles through REST/GraphQL.",
+      "fix": "Restrict read to admins or to the user's own document (return { id: { equals: req.user.id } }); expose public profile data through a separate collection.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "src/collections/Users.ts",
+        "bad": "export const Users: CollectionConfig = {\n  slug: 'users',\n  auth: true,\n  access: { read: () => true },\n  fields: [],\n}",
+        "good": "export const Users: CollectionConfig = {\n  slug: 'users',\n  auth: true,\n  access: { read: ({ req }) => req.user?.role === 'admin' || { id: { equals: req.user?.id } } },\n  fields: [],\n}"
+      },
+      "unless": "name\\s*:\\s*['\"]email['\"][\\s\\S]{0,200}?access\\s*:"
+    },
+    {
+      "id": "groq-string-interpolation",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?)$",
+      "when": "sanity|groq",
+      "match": "(?:groq\\s*|defineQuery\\(\\s*)\\x60[^\\x60]{0,500}?\\$\\{(?!\\s*(?:[A-Z][A-Z0-9_]*|\\w*(?:Fields|Fragment|Projection|Reference|Ref|Query|Filter|Select))\\s*\\})|\\.fetch\\(\\s*\\x60[^\\x60]{0,100}\\*\\[[^\\x60]{0,400}?\\$\\{(?!\\s*(?:[A-Z][A-Z0-9_]*|\\w*(?:Fields|Fragment|Projection|Reference|Ref|Query|Filter|Select))\\s*\\})",
+      "message": "GROQ built by interpolating a value (not a static fragment): crafted input can rewrite the filter and read drafts or private documents.",
+      "fix": "Use GROQ parameters: groq`*[slug.current == $slug][0]` and client.fetch(query, { slug }).",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/lib/sanity/queries.ts",
+        "bad": "export const getPost = (slug: string) => client.fetch(groq`*[_type == \"post\" && slug.current == \"${slug}\"][0]`)",
+        "good": "export const getPost = (slug: string) => client.fetch(groq`*[_type == \"post\" && slug.current == $slug][0]`, { slug })"
+      }
+    },
+    {
+      "id": "contentful-cma-token-literal",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|py|rb|php|json|ya?ml|toml|env\\.example)$",
+      "tests": true,
+      "match": "\\bCFPAT-[A-Za-z0-9_-]{20,}",
+      "message": "A Contentful personal access token (CMA, write access to every space of the user) is committed to the repository.",
+      "fix": "Revoke the token in Contentful now, load it from a CI secret, and use a CDA token for reads.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "scripts/migrate.ts",
+        "bad": "const client = createClient({ accessToken: 'CFPAT-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789' })",
+        "good": "const client = createClient({ accessToken: process.env.CONTENTFUL_MANAGEMENT_TOKEN! })"
+      }
+    },
+    {
+      "id": "cms-draft-token-public-env",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|vue|svelte|astro)$|(^|/)\\.env\\.(example|sample|template)$",
+      "match": "\\b(NEXT_PUBLIC|VITE|NUXT_PUBLIC|EXPO_PUBLIC|REACT_APP|PUBLIC)_(SANITY|STRAPI|DIRECTUS|PAYLOAD)_\\w*(TOKEN|SECRET|API_KEY)\\b|\\b(NEXT_PUBLIC|VITE|NUXT_PUBLIC|EXPO_PUBLIC|REACT_APP|PUBLIC)_CONTENTFUL_\\w*(PREVIEW|MANAGEMENT|CMA|CPA)\\w*",
+      "message": "A CMS token is exposed through a public env prefix: it ships in the browser bundle and lets anyone read drafts or write content.",
+      "fix": "Rename without the public prefix and read it only in server code (route handlers, server components); give the browser published data only.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/lib/sanity/client.ts",
+        "bad": "export const client = createClient({ projectId, dataset, token: process.env.NEXT_PUBLIC_SANITY_API_TOKEN })",
+        "good": "export const client = createClient({ projectId, dataset, token: process.env.SANITY_VIEWER_TOKEN })"
+      }
+    },
+    {
+      "id": "preview-enable-without-secret",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?)$",
+      "match": "draftMode\\(\\)\\)?\\s*\\.enable\\(\\)",
+      "unless": "secret|validatePreviewUrl|defineEnableDraftMode|isValidSignature|verify|timingSafeEqual",
+      "message": "Draft mode is enabled without checking a secret: anyone who finds the URL can browse unpublished and embargoed content.",
+      "fix": "Check a secret in constant time (or use the CMS validator such as defineEnableDraftMode), allowlist the redirect path, then enable draft mode.",
+      "see": "preview-and-revalidation.md",
+      "examples": {
+        "path": "src/app/api/draft/route.ts",
+        "bad": "export async function GET(req: Request) {\n  const path = new URL(req.url).searchParams.get('path') ?? '/';\n  (await draftMode()).enable();\n  redirect(path);\n}",
+        "good": "export async function GET(req: Request) {\n  const u = new URL(req.url);\n  if (!safeEqual(u.searchParams.get('secret'), process.env.PREVIEW_SECRET)) return new Response('no', { status: 401 });\n  (await draftMode()).enable();\n  redirect(allowPath(u.searchParams.get('path')));\n}"
+      }
+    },
+    {
+      "id": "revalidate-webhook-unverified",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s)$",
+      "when": "revalidateTag|revalidatePath",
+      "match": "export\\s+(async\\s+)?function\\s+POST\\b",
+      "unless": "secret|signature|Signature|parseBody|verifyRequest|timingSafeEqual|authorization|Authorization|x-webhook|X-Webhook",
+      "message": "Revalidation webhook accepts any POST: attackers can flush the cache in a loop and force every request to hit the CMS.",
+      "fix": "Verify the CMS signature (Sanity parseBody/isValidSignature, Contentful verifyRequest) or a shared secret header in constant time before revalidating.",
+      "see": "preview-and-revalidation.md",
+      "examples": {
+        "path": "src/app/api/revalidate/route.ts",
+        "bad": "export async function POST(req: Request) {\n  const { _type } = await req.json();\n  revalidateTag(_type, 'max');\n  return Response.json({ ok: true });\n}",
+        "good": "export async function POST(req: Request) {\n  const { isValidSignature, body } = await parseBody(req, process.env.SANITY_WEBHOOK_SECRET);\n  if (!isValidSignature) return new Response('bad', { status: 401 });\n  revalidateTag(body._type, 'max');\n  return Response.json({ ok: true });\n}"
+      }
+    },
+    {
+      "id": "sanity-old-api-version",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?)$",
+      "when": "@sanity/client|next-sanity|createClient",
+      "match": "apiVersion\\s*:\\s*['\"](v?1|20(1\\d|2[0-4])-\\d\\d-\\d\\d|2025-01-\\d\\d|2025-02-(0\\d|1[0-8]))['\"]",
+      "unless": "perspective",
+      "message": "Sanity client pinned to an apiVersion before 2025-02-19 with no perspective: it reads the raw perspective, so a token client returns drafts.",
+      "fix": "Pin a recent dated apiVersion and set perspective explicitly: 'published' for public pages, 'drafts' only in preview.",
+      "see": "platform-notes.md",
+      "examples": {
+        "path": "src/sanity/client.ts",
+        "bad": "export const client = createClient({ projectId, dataset, apiVersion: '2023-05-03', useCdn: true })",
+        "good": "export const client = createClient({ projectId, dataset, apiVersion: '2026-12-01', perspective: 'published', useCdn: true })"
+      }
+    },
+    {
+      "id": "strapi-entity-service",
+      "severity": "low",
+      "files": "\\.(m?[jt]s)$",
+      "match": "\\bstrapi\\.entityService\\.\\w+\\(",
+      "message": "Entity Service is deprecated in Strapi 5: it bypasses Document Service semantics for drafts and locales and will be removed.",
+      "fix": "Use strapi.documents('api::x.x') with documentId, explicit status ('published' or 'draft') and locale.",
+      "see": "platform-notes.md",
+      "examples": {
+        "path": "src/api/article/services/article.ts",
+        "bad": "const items = await strapi.entityService.findMany('api::article.article', { filters: { featured: true } });",
+        "good": "const items = await strapi.documents('api::article.article').findMany({ filters: { featured: true }, status: 'published' });"
+      }
+    },
+    {
+      "id": "strapi-rest-numeric-id",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|vue|svelte|astro)$",
+      "when": "strapi|STRAPI",
+      "match": "/api/[\\w-]+/\\$\\{[\\w.]*\\.id\\}",
+      "message": "Strapi 5 REST addresses documents by documentId; a numeric id from v4 code 404s or hits the wrong locale/version row.",
+      "fix": "Store and use documentId (a 24-char string) in links and REST calls: /api/articles/${a.documentId}.",
+      "see": "platform-notes.md",
+      "examples": {
+        "path": "src/lib/strapi.ts",
+        "bad": "export const getArticle = (a) => fetch(`${STRAPI_URL}/api/articles/${a.id}?populate=cover`)",
+        "good": "export const getArticle = (a) => fetch(`${STRAPI_URL}/api/articles/${a.documentId}?populate=cover`)"
+      }
+    }
+  ]
+}

@@ -1,0 +1,159 @@
+{
+  "domain": "time-series-forecasting",
+  "probes": [
+    {
+      "id": "kfold-on-lagged-series",
+      "severity": "medium",
+      "files": "\\.(py|ipynb)$",
+      "when": "\\.shift\\(|\\blag_?\\d|\\blags\\s*=|forecast|statsforecast|mlforecast|\\.rolling\\(",
+      "match": "\\b(?:KFold|StratifiedKFold|ShuffleSplit|RepeatedKFold)\\(",
+      "unless": "TimeSeriesSplit|cross_validation\\(|GroupKFold|cutoff|backtesting_forecaster|TimeSeriesFold|OneStepAheadFold|skforecast",
+      "message": "Shuffled K-fold on time-ordered data with lag features: folds train on the future to predict the past, so CV error is far too optimistic.",
+      "fix": "Use rolling-origin evaluation: TimeSeriesSplit, or statsforecast/mlforecast cross_validation(h=..., n_windows>=3, step_size=h).",
+      "see": "backtesting-and-metrics.md",
+      "examples": {
+        "path": "forecast/train.py",
+        "bad": "df['lag_7'] = df.groupby('sku')['y'].shift(7)\ncv = KFold(n_splits=5, shuffle=True, random_state=0)\nscores = cross_val_score(model, X, y, cv=cv)",
+        "good": "df['lag_7'] = df.groupby('sku')['y'].shift(7)\ncv = TimeSeriesSplit(n_splits=5, test_size=14)\nscores = cross_val_score(model, X, y, cv=cv)"
+      }
+    },
+    {
+      "id": "rolling-feature-on-unshifted-target",
+      "severity": "medium",
+      "files": "\\.(py|ipynb)$",
+      "when": "\\.fit\\(|LGBM|XGB|lightgbm|xgboost|forecast|predict|train",
+      "match": "\\[\\s*['\"](?:y|sales|demand|qty|quantity|units|units_sold|target)['\"]\\s*\\]\\s*\\.rolling\\(|pl\\.col\\(\\s*['\"](?:y|sales|demand|qty|quantity|units|units_sold|target)['\"]\\s*\\)\\.rolling_(?:mean|sum|std|median|max|min)\\(",
+      "message": "Rolling window computed on the target without shifting: each feature includes the value it predicts, so validation scores are leaked.",
+      "fix": "Shift per series first: df.groupby(id)['y'].transform(lambda s: s.shift(h).rolling(7).mean()), or use mlforecast lag_transforms.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "features/build.py",
+        "bad": "df['roll7'] = df.groupby('store')['sales'].rolling(7).mean().reset_index(0, drop=True)\nmodel.fit(df[feats], df['sales'])",
+        "good": "df['roll7'] = df.groupby('store')['sales'].transform(lambda s: s.shift(1).rolling(7).mean())\nmodel.fit(df[feats], df['sales'])"
+      }
+    },
+    {
+      "id": "lag-shift-across-series",
+      "severity": "medium",
+      "files": "\\.(py|ipynb)$",
+      "when": "unique_id|store_id|sku|item_id|series_id|product_id",
+      "match": "\\[\\s*['\"]\\w*lag\\w*['\"]\\s*\\]\\s*=\\s*\\w+\\[\\s*['\"]\\w+['\"]\\s*\\]\\.shift\\(",
+      "unless": "groupby\\([^)\\n]{0,80}\\)\\s*\\[[^\\]\\n]{1,40}\\]\\s*\\.shift\\(",
+      "message": "Lag built with shift() on a stacked multi-series frame: the first rows of each series receive the previous product's values.",
+      "fix": "Shift within each series: df.groupby('unique_id')['y'].shift(k) after sorting by (unique_id, ds), or let mlforecast build lags.",
+      "see": "MODULE.md#failure-catalog",
+      "examples": {
+        "path": "features/lags.py",
+        "bad": "df = df.sort_values(['sku', 'ds'])\ndf['lag_7'] = df['qty'].shift(7)",
+        "good": "df = df.sort_values(['sku', 'ds'])\ndf['lag_7'] = df.groupby('sku')['qty'].shift(7)"
+      }
+    },
+    {
+      "id": "ramadan-as-gregorian-month",
+      "severity": "medium",
+      "files": "\\.(py|ipynb|sql)$",
+      "flags": "i",
+      "match": "\\w*(?:ramadan|ramadhan|ramzan|eid)\\w*['\"]?\\s*\\]?\\s*=\\s*[^\\n]{0,80}\\.(?:dt\\.)?(?:month|dayofyear|day_of_year|week)\\b\\s*(?:==|\\.isin\\(|>=|<=)|(?:extract\\(\\s*month|date_part\\(\\s*'month')[^\\n,]{0,60}\\bas\\s+\\w*(?:ramadan|eid)\\w*",
+      "unless": "hijri|ummalqura|umm_al_qura|islamic|hijridate|convert\\.Gregorian",
+      "message": "Ramadan/Eid flagged by Gregorian month or day of year: the Hijri calendar shifts about 11 days a year, so the flag is wrong in most years.",
+      "fix": "Derive flags from Hijri dates (hijridate Gregorian(...).to_hijri(), holidays.country_holidays('DZ')) plus an overrides table of announced dates.",
+      "see": "calendar-and-hijri-effects.md",
+      "examples": {
+        "path": "features/calendar.py",
+        "bad": "df['is_ramadan'] = df['ds'].dt.month == 3",
+        "good": "df['is_ramadan'] = df['ds'].map(lambda d: Gregorian(d.year, d.month, d.day).to_hijri().month == 9)  # hijridate"
+      }
+    },
+    {
+      "id": "pandas3-removed-freq-alias",
+      "severity": "medium",
+      "files": "\\.(py|ipynb)$",
+      "match": "\\.(?:resample|asfreq)\\(\\s*['\"]\\d*(?:M|Q|Y|A|H|T|S|L|U|N|BM|BQ|BY)['\"]|date_range\\([^)\\n]{0,160}freq\\s*=\\s*['\"]\\d*(?:M|Q|Y|A|H|T|S|L|U|N|BM|BQ|BY)['\"]|Grouper\\([^)\\n]{0,80}freq\\s*=\\s*['\"]\\d*(?:M|Q|Y|A|H|T|S)['\"]",
+      "unless": "to_period|period_range|PeriodIndex|pandas\\s*[<=]=?\\s*2\\.",
+      "message": "Frequency alias removed in pandas 3 ('M', 'Q', 'Y', 'H', 'T', 'S'...): resample/date_range raise ValueError: Invalid frequency.",
+      "fix": "Use 'ME'/'MS', 'QE'/'QS', 'YE'/'YS', 'h', 'min', 's', 'ms', 'us', 'ns' (and 'BME', 'BQE', 'BYE').",
+      "see": "MODULE.md#failure-catalog",
+      "examples": {
+        "path": "etl/monthly.py",
+        "bad": "monthly = daily.resample('M').sum()",
+        "good": "monthly = daily.resample('ME').sum()"
+      }
+    },
+    {
+      "id": "daily-freq-wrong-season-length",
+      "severity": "medium",
+      "files": "\\.(py|ipynb)$",
+      "when": "freq\\s*=\\s*['\"](?:D|B|C)['\"]",
+      "match": "season_length\\s*=\\s*(?:12|4|52)\\b",
+      "unless": "freq\\s*=\\s*['\"](?:W|M|MS|ME|Q|QS|QE|W-\\w{3})['\"]|season_length\\s*=\\s*\\[",
+      "message": "Daily series modelled with a monthly/quarterly/weekly-of-year season length: the weekly cycle is ignored and seasonal models fit noise.",
+      "fix": "Daily data: season_length=7 (MSTL with [7, 365] for yearly too); weekly 52, monthly 12, hourly 24 and 168.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "forecast/models.py",
+        "bad": "sf = StatsForecast(models=[AutoETS(season_length=12)], freq='D')",
+        "good": "sf = StatsForecast(models=[AutoETS(season_length=7)], freq='D')"
+      }
+    },
+    {
+      "id": "mape-on-intermittent-demand",
+      "severity": "low",
+      "files": "\\.(py|ipynb)$",
+      "when": "sales|demand|qty|units|sku|store",
+      "match": "\\bmean_absolute_percentage_error\\(|\\bnp\\.mean\\(\\s*np\\.abs\\(\\s*\\(\\s*\\w+\\s*-\\s*\\w+\\s*\\)\\s*/\\s*\\w+\\s*\\)\\s*\\)",
+      "unless": "\\bmase\\b|\\bwape\\b|\\brmsse\\b|!=\\s*0|>\\s*0\\]",
+      "message": "MAPE on sales/demand: infinite or huge on zero-sale days and it rewards under-forecasting, which empties shelves.",
+      "fix": "Report WAPE (sum|e|/sum y) for aggregates, MASE/RMSSE per series, plus bias; utilsforecast.losses has wape, mase, rmsse, bias.",
+      "see": "backtesting-and-metrics.md",
+      "examples": {
+        "path": "eval/metrics.py",
+        "bad": "score = mean_absolute_percentage_error(test['sales'], pred)",
+        "good": "score = wape(test['sales'], pred)  # sum|e| / sum y; plus mase per sku"
+      }
+    },
+    {
+      "id": "accuracy-on-fitted-values",
+      "severity": "medium",
+      "files": "\\.(py|ipynb)$",
+      "match": "\\b(?:mean_absolute_(?:percentage_)?error|mean_squared_error|r2_score|mae|mape|rmse|wape|smape)\\(\\s*[^)\\n]{0,60}(?:fittedvalues|fitted_values|forecast_fitted_values\\(\\)|\\.fitted\\b)",
+      "message": "Forecast accuracy measured on in-sample fitted values: says nothing about out-of-sample error and favours overfit models.",
+      "fix": "Measure on held-out future windows: cross_validation(h, n_windows, step_size) or a cutoff split, compared with SeasonalNaive.",
+      "see": "backtesting-and-metrics.md",
+      "examples": {
+        "path": "notebooks/arima_eval.py",
+        "bad": "res = ARIMA(y, order=(1, 1, 1)).fit()\nprint(mean_absolute_error(y, res.fittedvalues))",
+        "good": "res = ARIMA(y_train, order=(1, 1, 1)).fit()\nprint(mean_absolute_error(y_test, res.forecast(len(y_test))))"
+      }
+    },
+    {
+      "id": "single-backtest-window",
+      "severity": "medium",
+      "files": "\\.(py|ipynb)$",
+      "when": "statsforecast|mlforecast|neuralforecast|StatsForecast|MLForecast|NeuralForecast",
+      "match": "\\.cross_validation\\([^)]{0,300}?\\bn_windows\\s*=\\s*1\\b",
+      "message": "Backtest with n_windows=1: one cutoff measures one season's luck, so model rankings flip on the next period.",
+      "fix": "Use n_windows >= 3 (step_size = horizon or the replanning cadence) and place at least one cutoff before each key event (Ramadan, Eid, Black Friday).",
+      "see": "backtesting-and-metrics.md",
+      "examples": {
+        "path": "forecast/eval.py",
+        "bad": "from statsforecast import StatsForecast\ncv = sf.cross_validation(df=train, h=14, n_windows=1)",
+        "good": "from statsforecast import StatsForecast\ncv = sf.cross_validation(df=train, h=14, n_windows=6, step_size=14)"
+      }
+    },
+    {
+      "id": "sum-of-quantiles",
+      "severity": "medium",
+      "files": "\\.(py|ipynb)$",
+      "match": "(?:\\[|\\.loc\\[[^\\]\\n]{0,120}?,)\\s*['\\\"][^'\\\"\\n]{0,60}(?:-hi-\\d{2}|-lo-\\d{2}|\\bq_?0?\\.?[0-9]{1,3}\\b|_q[0-9]{2}\\b|\\bp[0-9]{2}\\b|quantile)[^'\\\"\\n]{0,30}['\\\"]\\s*\\]\\s*\\.(?:sum|cumsum)\\(",
+      "unless": "aggregation\\s*=\\s*['\\\"]sum['\\\"]|sample_paths|simulate",
+      "message": "Daily quantile or interval bounds summed: the sum of p90s overstates the p90 of the total, so lead-time safety stock is too high (or p10 too low).",
+      "fix": "Take quantiles of the summed demand: simulate sample paths and sum per path, use backtest residuals of the horizon total, or a model that forecasts the sum (Chronos-3 aggregation='sum').",
+      "see": "foundation-models-and-model-choice.md",
+      "examples": {
+        "path": "inventory/safety_stock.py",
+        "bad": "lead_time_p90 = fc.loc[fc.ds <= last_day, 'AutoETS-hi-90'].sum()",
+        "good": "paths = model.simulate(h=lead_time, n_paths=1000)\nlead_time_p90 = np.quantile(paths.sum(axis=1), 0.9)"
+      }
+    }
+  ]
+}

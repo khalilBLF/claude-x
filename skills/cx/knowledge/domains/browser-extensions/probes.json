@@ -1,0 +1,182 @@
+{
+  "domain": "browser-extensions",
+  "probes": [
+    {
+      "id": "listener-registered-after-await",
+      "severity": "medium",
+      "files": "(^|/)(?:background|service[-_]?worker|sw)(?:\\.[\\w-]{1,30}){0,3}\\.m?[jt]s$|(^|/)entrypoints/background(?:/index)?\\.m?[jt]s$",
+      "match": "\\bawait\\s[^\\n]{0,200}\\n(?:[^\\n]{0,200}\\n){0,8}?[ \\t]{1,40}(?:chrome|browser)\\.(?:runtime|tabs|alarms|action|webNavigation|contextMenus|commands|storage|notifications|downloads|webRequest)\\.on[A-Z]\\w*\\.addListener\\(",
+      "message": "Event listener added after an await in the background: when the worker wakes for that event the listener is not registered yet and the event is lost.",
+      "fix": "Register every listener synchronously at the top level of the background script; do async work inside the handler.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/background.ts",
+        "bad": "async function init() {\n  const cfg = await browser.storage.local.get('cfg');\n  browser.runtime.onMessage.addListener(handle);\n}\ninit();",
+        "good": "browser.runtime.onMessage.addListener(handle);\nasync function handle(msg, sender) {\n  const cfg = await browser.storage.local.get('cfg');\n  return route(msg, cfg);\n}"
+      }
+    },
+    {
+      "id": "timer-in-service-worker",
+      "severity": "medium",
+      "files": "(^|/)(?:background|service[-_]?worker|sw)(?:\\.[\\w-]{1,30}){0,3}\\.m?[jt]s$|(^|/)entrypoints/background(?:/index)?\\.m?[jt]s$",
+      "match": "\\bsetInterval\\s*\\(|\\bsetTimeout\\s*\\([\\s\\S]{0,300}?,\\s*(?:\\d{5,}|\\d{1,3}\\s*\\*\\s*60\\s*\\*\\s*1000|\\d{2,}\\s*\\*\\s*1000)\\s*\\)",
+      "message": "setInterval or a long setTimeout in the MV3 background: Chrome stops the worker after 30 s idle, so the timer silently never fires.",
+      "fix": "Use browser.alarms.create(name, { periodInMinutes }) (30 s minimum) with a top-level onAlarm listener; keep state in storage.session.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "entrypoints/background.ts",
+        "bad": "setInterval(syncInbox, 5 * 60 * 1000);",
+        "good": "browser.alarms.create('sync', { periodInMinutes: 5 });\nbrowser.alarms.onAlarm.addListener((a) => { if (a.name === 'sync') syncInbox(); });"
+      }
+    },
+    {
+      "id": "remote-or-dynamic-code",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?)$",
+      "when": "\\b(?:chrome|browser)\\.(?:runtime|tabs|scripting|storage)\\b",
+      "match": "executeScript\\(\\s*(?:[\\w.]+\\s*,\\s*)?\\{[^}]{0,300}\\bcode\\s*[:,}](?!\\s*`\\(\\$\\{\\w+\\.toString\\(\\)\\}\\)\\(\\)`)|\\bnew\\s+Function\\s*\\(|(?<![\\w.$])eval\\s*\\(",
+      "message": "Code from strings (eval, new Function, executeScript code:) in an extension: blocked by MV3 CSP and a remote-code violation that gets the store item rejected.",
+      "fix": "Ship all code in the package: scripting.executeScript({ target, files }) or { func, args }; replace eval-based libraries; data stays JSON.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/popup/run.ts",
+        "bad": "const code = await (await fetch(CONFIG_URL)).text();\nawait chrome.tabs.executeScript(tabId, { code });",
+        "good": "await chrome.scripting.executeScript({ target: { tabId }, files: ['content/highlight.js'] });"
+      }
+    },
+    {
+      "id": "external-message-no-sender-check",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?)$",
+      "match": "\\.runtime\\.onMessageExternal\\.addListener\\(",
+      "unless": "sender\\??\\.(?:id|origin|url)\\b|ALLOWED_(?:IDS|ORIGINS)|allowed(?:Ids|Origins)",
+      "message": "onMessageExternal handler never checks who sent the message: any allowed site or extension can trigger privileged actions.",
+      "fix": "Compare sender.origin (or sender.id) against an exact allowlist before anything else, validate the payload schema, and keep externally_connectable minimal.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "src/background/external.ts",
+        "bad": "chrome.runtime.onMessageExternal.addListener((msg, sender, reply) => {\n  if (msg.type === 'export') exportAll().then(reply);\n  return true;\n});",
+        "good": "chrome.runtime.onMessageExternal.addListener((msg, sender, reply) => {\n  if (sender.origin !== 'https://app.example.com') return;\n  if (msg.type === 'export') exportAll().then(reply);\n  return true;\n});"
+      }
+    },
+    {
+      "id": "page-postmessage-no-source-check",
+      "severity": "high",
+      "files": "(^|/)(?:content|contents|content[-_]?scripts?|injected|inject)(?:[./][\\w./-]*)?\\.m?[jt]sx?$|(^|/)entrypoints/[\\w-]*content[\\w./-]*\\.m?[jt]sx?$",
+      "match": "\\b(?:window\\.)?addEventListener\\(\\s*['\"]message['\"]",
+      "unless": "\\bsource\\s*!==?\\s*[\\w.?]+|[\\w.?]+\\s*!==?\\s*(\\w+\\.)?source\\b|\\borigin\\s*!==?|!==?\\s*(\\w+\\.)?origin\\b|\\.source\\s*===?\\s*window|isTrustedMessage|verifyOrigin",
+      "message": "Content script trusts window message events, so any script on the page (or an iframe) can post commands that reach your extension.",
+      "fix": "Accept only event.source === window and the expected origin, require a per-session channel token, validate the schema, keep privileged work in the background.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "src/content/bridge.ts",
+        "bad": "window.addEventListener('message', (e) => {\n  if (e.data?.type === 'SAVE') chrome.runtime.sendMessage(e.data);\n});",
+        "good": "window.addEventListener('message', (e) => {\n  if (e.source !== window || e.data?.token !== TOKEN) return;\n  if (e.data.type === 'SAVE') chrome.runtime.sendMessage({ type: 'SAVE', note: String(e.data.note) });\n});"
+      }
+    },
+    {
+      "id": "content-script-html-sink",
+      "severity": "high",
+      "files": "(^|/)(?:content|contents|content[-_]?scripts?)(?:[./][\\w./-]*)?\\.m?[jt]sx?$|(^|/)entrypoints/[\\w-]*content[\\w./-]*\\.m?[jt]sx?$",
+      "match": "\\.innerHTML\\s*\\+?=\\s*(?:[A-Za-z_$(]|`[^`]{0,300}\\$\\{)|\\.(?:outerHTML\\s*=|insertAdjacentHTML\\()",
+      "unless": "DOMPurify|sanitize\\(|trustedTypes",
+      "message": "Page- or server-derived text goes into innerHTML in a content script: a crafted page string becomes script with your extension's privileges.",
+      "fix": "Build nodes with createElement + textContent inside a closed Shadow DOM; if HTML is unavoidable, sanitize with DOMPurify first.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/content/tooltip.ts",
+        "bad": "tip.innerHTML = `<b>${selection}</b> = ${definition}`;",
+        "good": "const b = document.createElement('b');\nb.textContent = selection;\ntip.replaceChildren(b, ` = ${definition}`);"
+      }
+    },
+    {
+      "id": "mv3-hosts-in-permissions",
+      "severity": "medium",
+      "files": "(^|/)manifest(?:\\.[\\w-]+)?\\.json$",
+      "when": "\"manifest_version\"\\s*:\\s*3",
+      "match": "\"permissions\"\\s*:\\s*\\[[^\\]]{0,600}\"(?:<all_urls>|\\*://|https?://|file://)",
+      "message": "Host patterns listed under permissions in an MV3 manifest: they are not granted there, so fetches and injections fail at runtime.",
+      "fix": "Move host patterns to host_permissions (or optional_host_permissions requested in a click), keep only API names in permissions.",
+      "see": "mv3-apis-and-limits.md",
+      "examples": {
+        "path": "manifest.json",
+        "bad": "{ \"manifest_version\": 3, \"permissions\": [\"storage\", \"https://api.example.com/*\"] }",
+        "good": "{ \"manifest_version\": 3, \"permissions\": [\"storage\"], \"host_permissions\": [\"https://api.example.com/*\"] }"
+      }
+    },
+    {
+      "id": "mv3-csp-invalid",
+      "severity": "high",
+      "files": "(^|/)manifest(?:\\.[\\w-]+)?\\.json$",
+      "when": "\"manifest_version\"\\s*:\\s*3",
+      "match": "\"content_security_policy\"\\s*:\\s*\"|\"extension_pages\"\\s*:\\s*\"[^\"]{0,400}(?:'unsafe-eval'|'unsafe-inline'|script-src[^;\"]{0,200}https?:)",
+      "message": "MV3 CSP is a string or allows unsafe-eval/remote script hosts: Chrome refuses to load the extension and stores reject remote code.",
+      "fix": "Use the object form {\"extension_pages\": \"script-src 'self' 'wasm-unsafe-eval'; object-src 'self'\"} with no remote hosts or unsafe-eval.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "public/manifest.json",
+        "bad": "{ \"manifest_version\": 3, \"content_security_policy\": { \"extension_pages\": \"script-src 'self' 'unsafe-eval' https://cdn.example.com; object-src 'self'\" } }",
+        "good": "{ \"manifest_version\": 3, \"content_security_policy\": { \"extension_pages\": \"script-src 'self' 'wasm-unsafe-eval'; object-src 'self'\" } }"
+      }
+    },
+    {
+      "id": "mv2-keys-in-mv3-manifest",
+      "severity": "medium",
+      "files": "(^|/)manifest(?:\\.[\\w-]+)?\\.json$",
+      "when": "\"manifest_version\"\\s*:\\s*3",
+      "match": "\"(?:browser_action|page_action)\"\\s*:|\"background\"\\s*:\\s*\\{[^}]{0,300}\"(?:page|persistent)\"\\s*:|\"web_accessible_resources\"\\s*:\\s*\\[\\s*\"",
+      "message": "MV2-only manifest keys in an MV3 manifest (browser_action, background page/persistent, string web_accessible_resources): load error or the feature is dropped.",
+      "fix": "Use action, background.service_worker (Chrome) / background.scripts (Firefox), and web_accessible_resources objects with resources + matches.",
+      "see": "mv3-apis-and-limits.md",
+      "examples": {
+        "path": "manifest.json",
+        "bad": "{ \"manifest_version\": 3, \"browser_action\": { \"default_popup\": \"popup.html\" }, \"web_accessible_resources\": [\"img/*.png\"] }",
+        "good": "{ \"manifest_version\": 3, \"action\": { \"default_popup\": \"popup.html\" }, \"web_accessible_resources\": [{ \"resources\": [\"img/*.png\"], \"matches\": [\"https://example.com/*\"] }] }"
+      }
+    },
+    {
+      "id": "externally-connectable-any-extension",
+      "severity": "medium",
+      "files": "(^|/)manifest(?:\\.[\\w-]+)?\\.json$",
+      "match": "\"externally_connectable\"\\s*:\\s*\\{[^}]{0,400}?\"ids\"\\s*:\\s*\\[[^\\]]{0,200}?\"\\*\"",
+      "message": "externally_connectable ids [\"*\"] lets every installed extension message yours; one malicious extension can drive your privileged handlers.",
+      "fix": "List the exact extension IDs that need to connect, or remove externally_connectable; validate sender.id in onMessageExternal anyway.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "manifest.json",
+        "bad": "{ \"manifest_version\": 3, \"name\": \"Notes\", \"externally_connectable\": { \"ids\": [\"*\"] } }",
+        "good": "{ \"manifest_version\": 3, \"name\": \"Notes\", \"externally_connectable\": { \"ids\": [\"abcdefghijklmnopabcdefghijklmnop\"] } }"
+      }
+    },
+    {
+      "id": "async-listener-with-sendresponse",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?)$",
+      "match": "\\.onMessage\\.addListener\\(\\s*async\\s*(?:function\\s*\\w*\\s*)?\\(\\s*\\w+\\s*,\\s*\\w+\\s*,\\s*\\w+\\s*\\)",
+      "message": "async onMessage listener that takes sendResponse: on Chrome < 148 the channel closes at the first await, so the sender gets undefined or 'port closed'.",
+      "fix": "Either return the result as a Promise from a non-async listener (Chrome 148+, Firefox, Safari) or keep a sync listener that starts the work, calls sendResponse later and returns true.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "src/background.ts",
+        "bad": "chrome.runtime.onMessage.addListener(async (msg, sender, sendResponse) => {\n  const note = await loadNote(msg.id);\n  sendResponse(note);\n});",
+        "good": "chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {\n  loadNote(msg.id).then(sendResponse);\n  return true;\n});"
+      }
+    },
+    {
+      "id": "token-in-storage-local",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?)$",
+      "when": "\\b(chrome|browser)\\.(runtime|storage)\\b",
+      "flags": "i",
+      "match": "\\.storage\\.(local|sync)\\.set\\(\\s*\\{[^}]{0,200}?\\b(access_?token|refresh_?token|id_?token|auth_?token|token|jwt|api_?key|password|session_?id)\\b\\s*[:,}]",
+      "message": "Credential saved in storage.local/sync: content scripts can read those areas, so a compromised page process can lift it; sync also copies it to every device.",
+      "fix": "Keep tokens in storage.session (hidden from content scripts by default) or only in the background; store refresh tokens server-side; never put secrets in storage.sync.",
+      "see": "mv3-apis-and-limits.md",
+      "examples": {
+        "path": "src/background/auth.ts",
+        "bad": "const { access_token } = await res.json();\nawait browser.storage.local.set({ access_token, user });",
+        "good": "const { access_token } = await res.json();\nawait browser.storage.session.set({ access_token });\nawait browser.storage.local.set({ user });"
+      }
+    }
+  ]
+}

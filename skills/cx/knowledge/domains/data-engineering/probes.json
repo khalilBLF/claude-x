@@ -1,0 +1,193 @@
+{
+  "domain": "data-engineering",
+  "probes": [
+    {
+      "id": "incremental-max-without-lookback",
+      "severity": "medium",
+      "files": "(^|/)models/.*\\.sql$",
+      "flags": "i",
+      "match": "is_incremental\\(\\)[\\s\\S]{0,300}?(>|>=)\\s*\\(\\s*select\\s+max\\(\\s*[\\w.]+\\s*\\)\\s+from\\s+\\{\\{\\s*this\\s*\\}\\}",
+      "unless": "dateadd|interval\\s*['\\d]|date_sub|timestampadd|lookback|-\\s*\\d+\\s*\\)",
+      "message": "Incremental filter takes only rows newer than max() in the target: late events with older timestamps are skipped forever.",
+      "fix": "Filter on load time with a lookback ({{ dbt.dateadd('day', -3, 'max(_loaded_at)') }}) and merge on the unique key, or use microbatch with lookback.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "models/marts/fct_orders.sql",
+        "bad": "{{ config(materialized='incremental', unique_key='order_id') }}\nselect * from {{ ref('stg_orders') }}\n{% if is_incremental() %}\nwhere updated_at > (select max(updated_at) from {{ this }})\n{% endif %}",
+        "good": "{{ config(materialized='incremental', unique_key='order_id') }}\nselect * from {{ ref('stg_orders') }}\n{% if is_incremental() %}\nwhere _loaded_at > (select {{ dbt.dateadd('day', -3, 'max(_loaded_at)') }} from {{ this }})\n{% endif %}"
+      }
+    },
+    {
+      "id": "incremental-filter-uses-now",
+      "severity": "medium",
+      "files": "(^|/)models/.*\\.sql$",
+      "flags": "i",
+      "match": "is_incremental\\(\\)\\s*-?%\\}[^%]{0,300}?\\b(now\\(\\)|current_timestamp\\b|current_date\\b|getdate\\(\\)|sysdate\\b)",
+      "message": "Incremental window is computed from the wall clock: reruns and backfills of a past interval select the wrong rows.",
+      "fix": "Filter relative to the target (max(_loaded_at) minus a lookback) or to vars passed by the orchestrator's data interval, never now().",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "models/fct_events.sql",
+        "bad": "select * from {{ ref('stg_events') }}\n{% if is_incremental() %}\nwhere event_ts >= current_date - 1\n{% endif %}",
+        "good": "select * from {{ ref('stg_events') }}\n{% if is_incremental() %}\nwhere event_ts >= '{{ var(\"interval_start\") }}'\n{% endif %}"
+      }
+    },
+    {
+      "id": "merge-source-not-deduplicated",
+      "severity": "medium",
+      "files": "\\.sql$",
+      "flags": "i",
+      "match": "\\bMERGE\\s+INTO\\s+[\\w.\"`]+(\\s+AS)?\\s+\\w+\\s+USING\\s+[\\w.\"`]+(\\s+AS)?\\s+\\w+\\s+ON\\b",
+      "unless": "ROW_NUMBER\\s*\\(|QUALIFY|DISTINCT|GROUP\\s+BY",
+      "message": "MERGE reads a staging table directly: two source rows for one key fail the statement or apply in random order.",
+      "fix": "Deduplicate the source in a subquery (QUALIFY ROW_NUMBER() OVER (PARTITION BY key ORDER BY updated_at DESC) = 1) and guard updates with updated_at >=.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "sql/load_orders.sql",
+        "bad": "MERGE INTO analytics.orders AS t\nUSING staging.orders_batch AS s\nON t.order_id = s.order_id\nWHEN MATCHED THEN UPDATE SET status = s.status;",
+        "good": "MERGE INTO analytics.orders AS t\nUSING (SELECT * FROM staging.orders_batch\n  QUALIFY ROW_NUMBER() OVER (PARTITION BY order_id ORDER BY updated_at DESC) = 1) AS s\nON t.order_id = s.order_id\nWHEN MATCHED THEN UPDATE SET status = s.status;"
+      }
+    },
+    {
+      "id": "airflow3-removed-imports",
+      "severity": "medium",
+      "files": "\\.py$",
+      "match": "from\\s+airflow\\.utils\\.dates\\s+import\\s+days_ago|\\bschedule_interval\\s*=|^\\s*from\\s+airflow\\.(settings\\s+import\\s+Session|utils\\.session\\s+import\\s+(provide|create)_session)",
+      "when": "airflow",
+      "message": "Airflow 2 API that Airflow 3 removed or blocks (days_ago, schedule_interval, task code opening metadata DB sessions): the DAG fails to import.",
+      "fix": "Use a fixed pendulum start_date, schedule=..., from airflow.sdk import dag, task; replace DB sessions with the REST API or task context. Run ruff AIR3 rules.",
+      "see": "MODULE.md#failure-catalog",
+      "examples": {
+        "path": "dags/daily_load.py",
+        "bad": "from airflow import DAG\nfrom airflow.utils.dates import days_ago\nwith DAG('load', start_date=days_ago(1), schedule_interval='@daily') as dag:\n    pass",
+        "good": "import pendulum\nfrom airflow.sdk import dag\n@dag(start_date=pendulum.datetime(2026, 1, 1, tz='UTC'), schedule='@daily', catchup=False)\ndef load():\n    pass"
+      },
+      "unless": "AIRFLOW_V_?3|AIRFLOW_VERSION|airflow_version|_airflow2|airflow2_|except\\s+(?:ImportError|ModuleNotFoundError)"
+    },
+    {
+      "id": "dag-dynamic-start-date",
+      "severity": "medium",
+      "files": "\\.py$",
+      "when": "airflow|dagster",
+      "match": "start_date\\s*=\\s*(datetime\\.)?(datetime\\.now|datetime\\.utcnow|date\\.today|pendulum\\.now|pendulum\\.today)\\(",
+      "message": "start_date moves every time the DAG file is parsed: the scheduler may never see a complete interval, so runs are skipped or unpredictable.",
+      "fix": "Use a fixed, timezone-aware date (pendulum.datetime(2026, 1, 1, tz='UTC')) and catchup=False when history is not wanted.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "dags/export.py",
+        "bad": "from datetime import datetime\nfrom airflow.sdk import dag\n@dag(start_date=datetime.now(), schedule='@hourly')\ndef export():\n    pass",
+        "good": "import pendulum\nfrom airflow.sdk import dag\n@dag(start_date=pendulum.datetime(2026, 1, 1, tz='UTC'), schedule='@hourly', catchup=False)\ndef export():\n    pass"
+      }
+    },
+    {
+      "id": "kafka-python-commit-before-process",
+      "severity": "medium",
+      "files": "\\.py$",
+      "when": "(?:group\\.id|group_id)[\\s\\S]{0,30000}?(?:\\.poll\\(|\\.consume\\(|\\.getmany\\(|\\bfor\\s+\\w+\\s+in\\s+\\w*consumer\\w*|async\\s+for\\s+\\w+\\s+in\\s)",
+      "match": "(?<!\\w)(?:confluent_kafka\\.)?(?:Deserializing|Avro)?Consumer\\(|\\b(?:AIO)?KafkaConsumer\\(",
+      "unless": "enable\\.auto\\.offset\\.store['\\\"]?\\s*:\\s*(?:False|['\\\"]false['\\\"])|enable\\.auto\\.commit['\\\"]?\\s*:\\s*(?:False|['\\\"]false['\\\"])|store_offsets\\(|enable_auto_commit\\s*=\\s*False|class\\s+\\w*Consumer\\s*\\(",
+      "message": "Kafka consumer on default auto-commit (confluent_kafka, kafka-python, aiokafka): offsets commit on a timer before processing ends; a crash loses messages.",
+      "fix": "Disable auto commit (enable.auto.commit / enable_auto_commit False) and commit after the sink write, or store_offsets(msg) after it; make the sink idempotent.",
+      "see": "streaming-cdc.md",
+      "examples": {
+        "path": "ingest/consumer.py",
+        "bad": "from confluent_kafka import Consumer\nconf = {'bootstrap.servers': 'k:9092', 'group.id': 'loader'}\nc = Consumer(conf)\nc.subscribe(['orders'])\nwhile True:\n    msg = c.poll(1.0)",
+        "good": "from confluent_kafka import Consumer\nconf = {'bootstrap.servers': 'k:9092', 'group.id': 'loader', 'enable.auto.offset.store': False}\nc = Consumer(conf)\nc.subscribe(['orders'])\nwhile True:\n    msg = c.poll(1.0)\n    write(msg); c.store_offsets(msg)"
+      }
+    },
+    {
+      "id": "postgres-logical-no-slot-cap",
+      "severity": "medium",
+      "files": "(^|/)postgresql(\\.auto)?\\.conf$|(^|/)conf\\.d/[^/]+\\.conf$",
+      "flags": "i",
+      "match": "^\\s*wal_level\\s*=\\s*'?logical\\b",
+      "unless": "^\\s*max_slot_wal_keep_size\\s*=\\s*'?\\d",
+      "message": "Logical replication enabled without max_slot_wal_keep_size: a stopped CDC connector keeps WAL forever and fills the primary's disk.",
+      "fix": "Set max_slot_wal_keep_size (e.g. '50GB' sized to the disk), alert on slot lag, and drop dead slots with the owner's yes.",
+      "see": "streaming-cdc.md",
+      "examples": {
+        "path": "deploy/postgresql.conf",
+        "bad": "wal_level = logical\nmax_replication_slots = 10\n",
+        "good": "wal_level = logical\nmax_replication_slots = 10\nmax_slot_wal_keep_size = '50GB'\n"
+      }
+    },
+    {
+      "id": "snowflake-warehouse-never-suspends",
+      "severity": "low",
+      "files": "\\.(sql|tf|ya?ml)$",
+      "flags": "i",
+      "match": "\\bAUTO_SUSPEND\\s*=\\s*(0|NULL|\\d{4,})\\b",
+      "message": "Snowflake warehouse never suspends (0/NULL) or waits an hour or more: credits burn while idle, often overnight.",
+      "fix": "AUTO_SUSPEND = 60 with AUTO_RESUME = TRUE, plus a resource monitor with a suspend action.",
+      "see": "dbt-warehouse.md",
+      "examples": {
+        "path": "infra/snowflake/warehouses.sql",
+        "bad": "CREATE WAREHOUSE transform_wh WITH WAREHOUSE_SIZE = 'SMALL' AUTO_SUSPEND = 0 AUTO_RESUME = TRUE;",
+        "good": "CREATE WAREHOUSE transform_wh WITH WAREHOUSE_SIZE = 'SMALL' AUTO_SUSPEND = 60 AUTO_RESUME = TRUE;"
+      }
+    },
+    {
+      "id": "spark-insert-overwrite-static",
+      "severity": "high",
+      "files": "\\.(py|scala|sql)$",
+      "flags": "i",
+      "when": "iceberg|delta|spark",
+      "match": "\\bINSERT\\s+OVERWRITE\\s+(TABLE\\s+)?[\\w.`]+\\s+SELECT\\b[^;]{0,300}?\\bWHERE\\b[^;]{0,200}?\\b(dt|ds|day|date|event_date|partition_date|load_date)\\s*(=|>=|BETWEEN\\b|IN\\s*\\()|\\.mode\\(\\s*(?:['\\\"]overwrite['\\\"]|SaveMode\\.Overwrite)\\s*\\)(?=[\\s\\S]{0,200}?\\.partitionBy\\()|\\.partitionBy\\([^)\\n]{1,120}\\)(?=[\\s\\S]{0,200}?\\.mode\\(\\s*(?:['\\\"]overwrite['\\\"]|SaveMode\\.Overwrite))",
+      "unless": "partitionOverwriteMode['\\\"]?\\s*[,=:]\\s*['\\\"]?dynamic|overwritePartitions\\(|replaceWhere",
+      "message": "Spark static-mode overwrite (INSERT OVERWRITE without PARTITION, or mode('overwrite') with partitionBy) wipes every partition, not only those written.",
+      "fix": "Set spark.sql.sources.partitionOverwriteMode=dynamic (or .option('partitionOverwriteMode','dynamic')), use writeTo(t).overwritePartitions(), Delta replaceWhere, or name the PARTITION.",
+      "see": "lakehouse-tables.md",
+      "examples": {
+        "path": "jobs/daily_events.py",
+        "bad": "df.write.mode('overwrite').partitionBy('dt').parquet('s3://lake/events')\nspark.sql(\"INSERT OVERWRITE lake.db.events SELECT * FROM staged WHERE dt = '2026-12-01'\")",
+        "good": "spark.conf.set('spark.sql.sources.partitionOverwriteMode', 'dynamic')\ndf.write.mode('overwrite').partitionBy('dt').parquet('s3://lake/events')"
+      }
+    },
+    {
+      "id": "airflow3-zero-length-data-interval",
+      "severity": "high",
+      "files": "\\.py$",
+      "when": "data_interval_end",
+      "match": "\\bschedule\\s*=\\s*[\"'](?:@(?:hourly|daily|weekly|monthly|yearly)|[0-9*][0-9*/,\\- ]{6,40})[\"']",
+      "unless": "CronDataIntervalTimetable|DeltaDataIntervalTimetable|interval\\s*=\\s*(?:timedelta|duration|pendulum)|create_cron_data_intervals",
+      "message": "Bare cron schedule plus data_interval_*: on Airflow 3 that is a trigger timetable with a zero-length interval, so the load selects no rows yet succeeds.",
+      "fix": "Pin schedule=CronDataIntervalTimetable(\"0 0 * * *\", timezone=\"UTC\") or CronTriggerTimetable(..., interval=timedelta(days=1)); or set create_cron_data_intervals=True before upgrading.",
+      "see": "orchestration-and-backfills.md",
+      "examples": {
+        "path": "dags/load_orders.py",
+        "bad": "from airflow.sdk import dag, task\n@dag(schedule=\"@daily\", start_date=datetime(2026, 1, 1))\ndef load_orders():\n    SQLExecuteQueryOperator(task_id=\"load\", sql=\"INSERT INTO f SELECT * FROM raw WHERE ts >= '{{ data_interval_start }}' AND ts < '{{ data_interval_end }}'\")\n",
+        "good": "from airflow.sdk import dag, task\nfrom airflow.timetables.interval import CronDataIntervalTimetable\n@dag(schedule=CronDataIntervalTimetable(\"0 0 * * *\", timezone=\"UTC\"), start_date=datetime(2026, 1, 1))\ndef load_orders():\n    SQLExecuteQueryOperator(task_id=\"load\", sql=\"INSERT INTO f SELECT * FROM raw WHERE ts >= '{{ data_interval_start }}' AND ts < '{{ data_interval_end }}'\")\n"
+      }
+    },
+    {
+      "id": "airflow3-removed-context-keys",
+      "severity": "medium",
+      "files": "\\.(py|sql|ya?ml|j2)$",
+      "when": "airflow|\\{\\{",
+      "match": "\\{\\{\\s*(?:execution_date|next_ds|next_ds_nodash|prev_ds|prev_ds_nodash|yesterday_ds|yesterday_ds_nodash|tomorrow_ds|tomorrow_ds_nodash|next_execution_date|prev_execution_date)\\b|\\b(?:context|kwargs)\\[\\s*[\"'](?:execution_date|next_ds|prev_ds|yesterday_ds|tomorrow_ds|next_execution_date|prev_execution_date)[\"']\\s*\\]",
+      "message": "Uses a template/context key removed in Airflow 3 (execution_date, next_ds, prev_ds, yesterday_ds ...): KeyError or an empty rendered value at run time.",
+      "fix": "Use logical_date / ds / data_interval_start / data_interval_end and derive neighbours from them (e.g. macros.ds_add(ds, -1)).",
+      "see": "orchestration-and-backfills.md",
+      "examples": {
+        "path": "dags/report.py",
+        "bad": "from airflow.sdk import dag\nsql = \"DELETE FROM daily WHERE day = '{{ execution_date | ds }}'; INSERT INTO daily SELECT * FROM raw WHERE day = '{{ prev_ds }}'\"\n",
+        "good": "from airflow.sdk import dag\nsql = \"DELETE FROM daily WHERE day = '{{ ds }}'; INSERT INTO daily SELECT * FROM raw WHERE day = '{{ macros.ds_add(ds, -1) }}'\"\n"
+      }
+    },
+    {
+      "id": "dbt-merge-without-unique-key",
+      "severity": "medium",
+      "files": "(^|/)models/.*\\.sql$",
+      "match": "incremental_strategy\\s*=\\s*['\\\"]merge['\\\"]",
+      "unless": "unique_key",
+      "message": "dbt incremental model with incremental_strategy='merge' but no unique_key: merge degrades to a plain append, so every rerun or late batch duplicates rows.",
+      "fix": "Add unique_key (the model's grain) and a unique test on it; use append only for immutable logs deduplicated downstream.",
+      "see": "dbt-warehouse.md",
+      "examples": {
+        "path": "models/marts/fct_orders.sql",
+        "bad": "{{ config(materialized='incremental', incremental_strategy='merge') }}\nselect * from {{ ref('stg_orders') }}",
+        "good": "{{ config(materialized='incremental', incremental_strategy='merge', unique_key='order_id') }}\nselect * from {{ ref('stg_orders') }}"
+      }
+    }
+  ]
+}

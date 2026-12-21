@@ -1,0 +1,168 @@
+{
+  "domain": "refactoring-migration",
+  "probes": [
+    {
+      "id": "rename-column-one-step",
+      "severity": "medium",
+      "files": "(^|/)(migrations?|migrate|versions)/[^/]+\\.(sql|m?[jt]s|py|rb)$",
+      "flags": "i",
+      "match": "\\bRENAME\\s+COLUMN\\b|^\\s*rename_column\\b|\\.renameColumn\\(|migrations\\.RenameField\\(|op\\.alter_column\\([^)]{0,300}new_column_name\\s*=",
+      "message": "Column renamed in one migration: the old app version still running during the deploy queries the old name and fails until every instance is replaced.",
+      "fix": "Expand/contract: add the new column, dual-write, backfill in batches, switch reads, then drop the old column in a later deploy.",
+      "see": "upgrades-and-data.md",
+      "examples": {
+        "path": "db/migrations/20261219_rename_phone.sql",
+        "bad": "ALTER TABLE customers RENAME COLUMN phone TO phone_number;",
+        "good": "ALTER TABLE customers ADD COLUMN phone_number text;\n-- backfill in batches and dual-write; drop phone in a later release"
+      }
+    },
+    {
+      "id": "django-default-auto-field-unset",
+      "severity": "medium",
+      "files": "(^|/)settings\\.py$|(^|/)settings/(base|common|default|defaults|production|prod)\\.py$",
+      "when": "django\\.contrib|INSTALLED_APPS",
+      "match": "^INSTALLED_APPS[ \\t]*(?::[^=\\n]{0,60})?=",
+      "unless": "DEFAULT_AUTO_FIELD|default_auto_field",
+      "message": "DEFAULT_AUTO_FIELD not set: Django 6 defaults to BigAutoField, so makemigrations after the upgrade rewrites every primary key and FK table.",
+      "fix": "Pin DEFAULT_AUTO_FIELD = 'django.db.models.AutoField' (or set default_auto_field per AppConfig) before upgrading; convert to bigint later as a planned migration.",
+      "see": "ecosystem-upgrade-traps.md",
+      "examples": {
+        "path": "config/settings.py",
+        "bad": "INSTALLED_APPS = [\n    'django.contrib.auth',\n    'django.contrib.contenttypes',\n    'shop',\n]",
+        "good": "INSTALLED_APPS = [\n    'django.contrib.auth',\n    'django.contrib.contenttypes',\n    'shop',\n]\nDEFAULT_AUTO_FIELD = 'django.db.models.AutoField'"
+      }
+    },
+    {
+      "id": "default-props-on-function",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?)$",
+      "match": "^\\s*[A-Z][\\w$]*\\.defaultProps\\s*=",
+      "unless": "extends\\s+(React\\.)?(Pure)?Component\\b",
+      "message": "defaultProps on a function component: React 19 removed it, so these props silently become undefined after the upgrade.",
+      "fix": "Move defaults into the parameter list: function Button({ size = 'md', ...rest }). Grep every .defaultProps before bumping React.",
+      "see": "ecosystem-upgrade-traps.md",
+      "examples": {
+        "path": "src/components/Button.tsx",
+        "bad": "function Button({ size, label }) {\n  return <button className={size}>{label}</button>;\n}\nButton.defaultProps = { size: 'md' };",
+        "good": "function Button({ size = 'md', label }) {\n  return <button className={size}>{label}</button>;\n}"
+      }
+    },
+    {
+      "id": "react-dom-legacy-root-api",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?)$",
+      "match": "\\bReactDOM\\.(render|hydrate)\\(|\\bunmountComponentAtNode\\(|\\bfindDOMNode\\(",
+      "message": "Legacy ReactDOM API (render, hydrate, unmountComponentAtNode, findDOMNode): removed in React 19, the app crashes at startup or on that call.",
+      "fix": "Use createRoot/hydrateRoot from react-dom/client and root.unmount(); replace findDOMNode with refs. Codemod: npx codemod@latest react/19/migration-recipe.",
+      "see": "ecosystem-upgrade-traps.md",
+      "examples": {
+        "path": "src/index.jsx",
+        "bad": "import ReactDOM from 'react-dom';\nReactDOM.render(<App />, document.getElementById('root'));",
+        "good": "import { createRoot } from 'react-dom/client';\ncreateRoot(document.getElementById('root')).render(<App />);"
+      }
+    },
+    {
+      "id": "next-sync-request-api",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?)$",
+      "when": "next/headers",
+      "match": "(?<!await\\s)(?<!await\\s\\()(?<![.$\\w])(cookies|headers|draftMode)\\(\\)\\.(get|getAll|has|set|delete|isEnabled|enable|disable)\\b",
+      "message": "cookies()/headers()/draftMode() used synchronously: Next.js 15 deprecated it and Next.js 16 removed it, so this breaks after the upgrade.",
+      "fix": "Await the call (const c = await cookies(); c.get(...)) in an async component or route; codemod: npx @next/codemod@canary next-async-request-api .",
+      "see": "ecosystem-upgrade-traps.md",
+      "examples": {
+        "path": "app/dashboard/page.tsx",
+        "bad": "import { cookies } from 'next/headers';\nexport default function Page() {\n  const theme = cookies().get('theme');\n  return <Shell theme={theme?.value} />;\n}",
+        "good": "import { cookies } from 'next/headers';\nexport default async function Page() {\n  const theme = (await cookies()).get('theme');\n  return <Shell theme={theme?.value} />;\n}"
+      }
+    },
+    {
+      "id": "express-removed-signatures",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s|cjs)$",
+      "when": "express",
+      "match": "\\bres\\.send\\(\\s*[1-5]\\d\\d\\s*\\)|\\bres\\.redirect\\(\\s*['\"]back['\"]|\\bapp\\.del\\(|\\bres\\.sendfile\\(|\\breq\\.param\\(|\\bres\\.(json|jsonp|send)\\([^()\\n]{1,120},\\s*[1-5]\\d\\d\\s*\\)",
+      "message": "Express 4-only signature (res.send(status), res.json(body, status), redirect('back'), app.del, sendfile, req.param): removed in Express 5 and fails there.",
+      "fix": "res.sendStatus(n), res.status(n).json(body), res.redirect(req.get('Referrer') || '/'), app.delete, res.sendFile, req.params/query/body; codemod @expressjs/v5-migration-recipe.",
+      "see": "ecosystem-upgrade-traps.md",
+      "examples": {
+        "path": "src/routes/users.js",
+        "bad": "const express = require('express');\nrouter.post('/users', async (req, res) => {\n  const u = await create(req.body);\n  res.json(u, 201);\n});",
+        "good": "const express = require('express');\nrouter.post('/users', async (req, res) => {\n  const u = await create(req.body);\n  res.status(201).json(u);\n});"
+      }
+    },
+    {
+      "id": "python-removed-stdlib-module",
+      "severity": "medium",
+      "files": "\\.py$",
+      "match": "^\\s*(import|from)\\s+(cgi|cgitb|crypt|imghdr|mailcap|nntplib|pipes|telnetlib|uu|xdrlib|audioop|aifc|sunau|sndhdr|spwd|nis|ossaudiodev|msilib|lib2to3)\\b(?!\\.)",
+      "message": "Imports a stdlib module removed in Python 3.13 (PEP 594 / lib2to3): the program fails at import time on 3.13+.",
+      "fix": "Replace it (cgi -> email.message/multipart parser, imghdr -> filetype or Pillow, pipes -> shlex.quote, telnetlib -> telnetlib3, crypt -> passlib/bcrypt) or pin the backport package.",
+      "see": "ecosystem-upgrade-traps.md",
+      "examples": {
+        "path": "app/uploads.py",
+        "bad": "import imghdr\n\ndef kind(path):\n    return imghdr.what(path)",
+        "good": "import filetype\n\ndef kind(path):\n    guess = filetype.guess(path)\n    return guess.extension if guess else None"
+      }
+    },
+    {
+      "id": "asyncio-get-event-loop-at-top-level",
+      "severity": "medium",
+      "files": "\\.py$",
+      "when": "run_until_complete|run_forever",
+      "match": "\\basyncio\\.get_event_loop\\(\\)",
+      "message": "asyncio.get_event_loop() used to drive the loop: since Python 3.14 it raises RuntimeError when no loop is set, so this entry point crashes after the upgrade.",
+      "fix": "Use asyncio.run(main()) at the top level (or asyncio.Runner for repeated calls); inside coroutines use asyncio.get_running_loop().",
+      "see": "ecosystem-upgrade-traps.md",
+      "examples": {
+        "path": "scripts/sync_jobs.py",
+        "bad": "import asyncio\n\nif __name__ == \"__main__\":\n    loop = asyncio.get_event_loop()\n    loop.run_until_complete(main())\n",
+        "good": "import asyncio\n\nif __name__ == \"__main__\":\n    asyncio.run(main())\n"
+      }
+    },
+    {
+      "id": "legacy-eslintrc-config",
+      "severity": "medium",
+      "files": "(^|/)\\.eslintrc(\\.(json|js|cjs|ya?ml))?$",
+      "match": "^\\s*[\"']?(extends|plugins|rules|env|parserOptions)[\"']?\\s*:",
+      "message": "Legacy .eslintrc config: ESLint 10 does not read it at all, so lint runs with no rules and passes while checking nothing.",
+      "fix": "Migrate to eslint.config.js (npx @eslint/migrate-config .eslintrc.json), delete the old file, then prove a known violation fails the lint step.",
+      "see": "ecosystem-upgrade-traps.md",
+      "examples": {
+        "path": ".eslintrc.json",
+        "bad": "{\n  \"extends\": [\"eslint:recommended\"],\n  \"rules\": { \"no-unused-vars\": \"error\" }\n}",
+        "good": "{\n  \"note\": \"moved to eslint.config.js\"\n}"
+      }
+    },
+    {
+      "id": "pydantic-v1-validator-api",
+      "severity": "low",
+      "files": "\\.py$",
+      "match": "^[ \\t]*from[ \\t]+pydantic[ \\t]+import[^\\n]{0,200}\\b(?:validator|root_validator)\\b|^[ \\t]*@(?:pydantic\\.)?(?:validator|root_validator)\\(",
+      "message": "Pydantic v1 validator API on Pydantic 2: deprecated since 2.0 (warnings now, removal in V3) and with different semantics (pre/always, values dict).",
+      "fix": "Migrate to @field_validator / @model_validator(mode=...) (bump-pydantic automates much of it); keep v1 code only behind `from pydantic.v1 import ...` while migrating.",
+      "see": "ecosystem-upgrade-traps.md",
+      "examples": {
+        "path": "app/schemas/user.py",
+        "bad": "from pydantic import BaseModel, validator\n\nclass User(BaseModel):\n    email: str\n\n    @validator(\"email\")\n    def lower(cls, v):\n        return v.lower()\n",
+        "good": "from pydantic import BaseModel, field_validator\n\nclass User(BaseModel):\n    email: str\n\n    @field_validator(\"email\")\n    @classmethod\n    def lower(cls, v: str) -> str:\n        return v.lower()\n"
+      }
+    },
+    {
+      "id": "sqlalchemy-removed-execute",
+      "severity": "medium",
+      "files": "\\.py$",
+      "when": "\\b(?:from|import)[ \\t]+sqlalchemy\\b",
+      "match": "\\b\\w*engine\\.execute\\(|\\b(?:conn|connection|session|db\\.session)\\.execute\\(\\s*f?(?:\"\"\"|'''|\"|')\\s*(?:SELECT|INSERT|UPDATE|DELETE|WITH|CREATE|ALTER|DROP|TRUNCATE)\\b",
+      "flags": "i",
+      "message": "SQLAlchemy 1.x execution style: Engine.execute() and plain SQL strings in execute() were removed in 2.0 and fail at runtime after the upgrade.",
+      "fix": "Use `with engine.begin() as conn: conn.execute(text(\"... :id\"), {\"id\": x})` (or session.execute(text(...))); exec_driver_sql() only for raw driver SQL.",
+      "see": "upgrades-and-data.md",
+      "examples": {
+        "path": "app/db/report.py",
+        "bad": "from sqlalchemy import create_engine\nengine = create_engine(DB_URL)\nrows = engine.execute(\"SELECT id FROM orders WHERE paid\").fetchall()\n",
+        "good": "from sqlalchemy import create_engine, text\nengine = create_engine(DB_URL)\nwith engine.connect() as conn:\n    rows = conn.execute(text(\"SELECT id FROM orders WHERE paid\")).fetchall()\n"
+      }
+    }
+  ]
+}

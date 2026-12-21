@@ -1,0 +1,185 @@
+{
+  "domain": "compilers-parsers",
+  "probes": [
+    {
+      "id": "regex-from-request-input",
+      "severity": "high",
+      "files": "\\.(m?[jt]s|py)$",
+      "match": "new\\s+RegExp\\(\\s*(req|request|ctx\\.request|ctx)\\.(query|body|params|args|form|GET|POST)\\b|new\\s+RegExp\\(\\s*\\w*[sS]earchParams\\.get\\(|\\bre\\.(compile|search|match|fullmatch|findall|sub)\\(\\s*request\\.(args|form|GET|POST|json|query_params)\\b",
+      "unless": "escapeRegExp|escape-string-regexp|RegExp\\.escape\\(|_\\.escapeRegExp|re\\.escape\\(|\\bre2\\b|RE2\\(",
+      "message": "A regex is compiled from request input: a crafted pattern backtracks exponentially (ReDoS) and pins the CPU, or matches far more than intended.",
+      "fix": "Escape user text (RegExp.escape / re.escape) and match it literally, or use a linear engine (RE2) with a length cap when users must supply patterns.",
+      "see": "parsing-techniques.md",
+      "examples": {
+        "path": "src/routes/search.ts",
+        "bad": "const rx = new RegExp(req.query.q, 'i');\nconst hits = items.filter((i) => rx.test(i.name));",
+        "good": "const rx = new RegExp(RegExp.escape(String(req.query.q)), 'i');\nconst hits = items.filter((i) => rx.test(i.name));"
+      }
+    },
+    {
+      "id": "regex-nested-quantifier",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|py)$",
+      "match": "\\((\\?:)?(\\\\[wdsSWD.]|[\\w.]|\\[[^\\]\\n]{1,20}\\])[+*](\\\\s\\?|\\s\\?)?\\)[+*]",
+      "when": "RegExp|\\.test\\(|\\.match\\(|\\bre\\.(compile|match|search|fullmatch)|=\\s*/",
+      "message": "Quantified group whose body is itself quantified, e.g. (\\w+)* or (\\w+\\s?)*: on a near-miss input the engine backtracks exponentially (ReDoS).",
+      "fix": "Rewrite without overlap (^\\w+(?:\\s\\w+)*$), use atomic groups or possessive quantifiers where supported, cap input length, or use a linear engine.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "src/validate.ts",
+        "bad": "export const isWords = (s: string) => /^(\\w+\\s?)*$/.test(s);",
+        "good": "export const isWords = (s: string) => /^\\w+(?:\\s\\w+)*$/.test(s);"
+      }
+    },
+    {
+      "id": "jinja-env-without-autoescape",
+      "severity": "high",
+      "files": "\\.py$",
+      "when": "jinja2[\\s\\S]{0,4000}?(FileSystemLoader|PackageLoader|\\.html\\b|text/html|<html|<div|<ul\\b|<p>|<a href|\\bflask\\b|starlette|fastapi|\\baiohttp\\b)|(FileSystemLoader|PackageLoader|\\.html\\b|text/html|\\bflask\\b|starlette|fastapi)[\\s\\S]{0,4000}?jinja2",
+      "match": "^(?![ \\t]*(>>>|#))[^\\n]{0,200}?\\bEnvironment\\(",
+      "unless": "autoescape\\s*=|select_autoescape",
+      "message": "jinja2.Environment without autoescape: autoescape is off by default, so user data in HTML templates becomes stored XSS.",
+      "fix": "Environment(loader=..., autoescape=select_autoescape(['html', 'xml'])); mark trusted HTML explicitly with Markup, never with |safe on user data.",
+      "see": "interpreters-vms.md",
+      "examples": {
+        "path": "app/render.py",
+        "bad": "from jinja2 import Environment, FileSystemLoader\nenv = Environment(loader=FileSystemLoader('templates'))",
+        "good": "from jinja2 import Environment, FileSystemLoader, select_autoescape\nenv = Environment(loader=FileSystemLoader('templates'), autoescape=select_autoescape(['html', 'xml']))"
+      }
+    },
+    {
+      "id": "user-input-compiled-as-template",
+      "severity": "high",
+      "files": "\\.py$",
+      "match": "\\brender_template_string\\(\\s*(request\\.|f[\"']|[\\w.]+\\s*\\+|[\"'][^\"'\\n]{0,80}[\"']\\s*\\+)|\\b(Template|from_string)\\(\\s*request\\.",
+      "message": "Request data is compiled as a template: server-side template injection reads config and secrets and can reach code execution.",
+      "fix": "Keep templates static and pass user data as variables (render_template_string(TPL, name=value)); for user-authored templates use a sandboxed engine with an allowlist.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "app/views.py",
+        "bad": "@app.route('/hello')\ndef hello():\n    return render_template_string('<h1>Hello ' + request.args['name'] + '</h1>')",
+        "good": "@app.route('/hello')\ndef hello():\n    return render_template_string('<h1>Hello {{ name }}</h1>', name=request.args['name'])"
+      }
+    },
+    {
+      "id": "eslint10-removed-context-api",
+      "severity": "medium",
+      "files": "\\.(c|m)?[jt]s$",
+      "when": "create\\s*\\(\\s*context\\s*\\)|meta\\s*:",
+      "match": "\\bcontext\\.(getSourceCode|getFilename|getPhysicalFilename|getCwd|getScope|getAncestors|markVariableAsUsed|getDeclaredVariables|parserOptions|parserPath)\\b",
+      "message": "ESLint rule uses a context member removed in ESLint 9 or 10: on ESLint 10 the plugin throws as soon as the rule runs.",
+      "fix": "context.sourceCode/filename/physicalFilename/cwd/languageOptions; sourceCode.getScope(node), getAncestors(node); codemod @eslint/v9-to-v10-custom-rules.",
+      "see": "language-servers.md",
+      "examples": {
+        "path": "eslint-plugin-local/rules/no-foo.js",
+        "bad": "export default { meta: { type: 'problem' }, create(context) {\n  const sc = context.getSourceCode();\n  return {};\n} };",
+        "good": "export default { meta: { type: 'problem' }, create(context) {\n  const sc = context.sourceCode;\n  return {};\n} };"
+      }
+    },
+    {
+      "id": "lsp-python-codepoint-columns",
+      "severity": "medium",
+      "files": "\\.py$",
+      "when": "pygls|lsprotocol",
+      "match": "\\bcharacter\\s*=\\s*len\\(|Position\\(\\s*(line\\s*=\\s*)?[\\w.\\[\\]]+\\s*,\\s*(character\\s*=\\s*)?len\\(",
+      "unless": "utf-16|utf_16|PositionEncoding|position_encoding|utf16",
+      "message": "LSP column taken from Python len() (code points) while clients default to UTF-16 units: squiggles and edits shift on emoji and some scripts.",
+      "fix": "Negotiate positionEncoding (prefer utf-8 or utf-16 as offered) and convert in one helper, e.g. len(text.encode('utf-16-le')) // 2 for UTF-16.",
+      "see": "language-servers.md",
+      "examples": {
+        "path": "server/diagnostics.py",
+        "bad": "from lsprotocol.types import Position\nend = Position(line=i, character=len(line_text))",
+        "good": "from lsprotocol.types import Position\nend = Position(line=i, character=len(line_text.encode('utf-16-le')) // 2)"
+      }
+    },
+    {
+      "id": "eval-of-expression-input",
+      "severity": "high",
+      "files": "\\.(m?[jt]s|py)$",
+      "match": "(?<![\\w.])eval\\(\\s*(expr|expression|formula|user_?\\w*|request\\.\\w+|req\\.(body|query)\\b)|new\\s+Function\\([^)]{0,120}\\b(expr|expression|formula|userCode|req\\.(body|query))\\b",
+      "message": "A user-supplied expression is evaluated with eval/new Function: arbitrary code runs with the server's rights.",
+      "fix": "Parse the expression with a small grammar (Pratt parser) and interpret the AST with an allowlist of operators and functions, step and depth limits.",
+      "see": "interpreters-vms.md",
+      "examples": {
+        "path": "src/calc.ts",
+        "bad": "export const calc = (formula: string) => eval(formula);",
+        "good": "export const calc = (formula: string) => evaluate(parseExpr(formula), {maxSteps: 10_000});"
+      }
+    },
+    {
+      "id": "handlebars-noescape",
+      "severity": "high",
+      "files": "^(?!.*(__typetests__|typetests/|\\.tst\\.)).*\\.(m?[jt]sx?|cjs)$",
+      "when": "handlebars|\\bhbs\\b",
+      "match": "\\bnoEscape\\s*:\\s*true\\b",
+      "message": "Handlebars compiled with noEscape: every {{value}} is inserted raw, so user data becomes executable HTML/JS (stored XSS).",
+      "fix": "Remove noEscape; keep default escaping and mark only vetted, sanitized fragments with new Handlebars.SafeString or triple-stash in reviewed templates.",
+      "see": "interpreters-vms.md",
+      "examples": {
+        "path": "src/mail/render.ts",
+        "bad": "import Handlebars from 'handlebars';\nconst tpl = Handlebars.compile(source, { noEscape: true });\nexport const render = (d) => tpl(d);",
+        "good": "import Handlebars from 'handlebars';\nconst tpl = Handlebars.compile(source, { strict: true });\nexport const render = (d) => tpl(d);"
+      }
+    },
+    {
+      "id": "py-recursion-limit-raised",
+      "severity": "medium",
+      "files": "\\.py$",
+      "match": "\\bsys\\.setrecursionlimit\\(\\s*(10\\s*\\*\\*\\s*([5-9]|\\d{2})|\\d{6,}|\\d{1,3}_\\d{3}_\\d{3})\\s*\\)",
+      "message": "Recursion limit raised to 100k+: deep input now overflows the C stack and kills the interpreter (segfault) instead of raising RecursionError.",
+      "fix": "Make the deep walk iterative (explicit stack/worklist) or cap nesting depth with a diagnostic; keep the recursion limit near its default.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "tools/parse_tree.py",
+        "bad": "import sys\nsys.setrecursionlimit(10**6)\ntree = parse(text)",
+        "good": "import sys\nMAX_DEPTH = 500\ntree = parse(text, max_depth=MAX_DEPTH)"
+      }
+    },
+    {
+      "id": "vscode-activation-star",
+      "severity": "low",
+      "files": "(^|/)package\\.json$",
+      "when": "\"engines\"\\s*:\\s*\\{[^}]{0,200}\"vscode\"",
+      "match": "\"activationEvents\"\\s*:\\s*\\[[^\\]]{0,400}\"\\*\"",
+      "message": "VS Code extension activates on \"*\": it loads in every window at startup, slowing the editor even when its language is not open.",
+      "fix": "Activate on demand: onLanguage:<id>, workspaceContains:<glob>; since VS Code 1.74 events for contributed commands, languages and views are inferred, so the list is often empty.",
+      "see": "language-servers.md",
+      "examples": {
+        "path": "editors/vscode/package.json",
+        "bad": "{\n  \"name\": \"mylang\",\n  \"engines\": { \"vscode\": \"^1.95.0\" },\n  \"activationEvents\": [\"*\"]\n}",
+        "good": "{\n  \"name\": \"mylang\",\n  \"engines\": { \"vscode\": \"^1.95.0\" },\n  \"activationEvents\": [\"onLanguage:mylang\"]\n}"
+      }
+    },
+    {
+      "id": "node-vm-as-sandbox",
+      "severity": "high",
+      "files": "\\.(c|m)?[jt]s$",
+      "when": "\\b(sandbox|untrusted|userCode|user_code|req\\.body|ctx\\.request\\.body|request\\.body)\\b",
+      "match": "\\bvm\\.(runInNewContext|runInContext|runInThisContext|compileFunction)\\(|\\bnew\\s+vm\\.Script\\(|(?<![\\w.])runInNewContext\\(",
+      "message": "node:vm used to run untrusted code: it is not a security boundary; `this.constructor.constructor('return process')()` escapes to the host.",
+      "fix": "Run untrusted code in a real isolate or process (isolated-vm, a Wasm interpreter such as QuickJS-in-Wasm, or a separate locked-down process) with time and memory limits; or parse a small DSL instead.",
+      "see": "interpreters-vms.md",
+      "examples": {
+        "path": "src/sandbox/run.ts",
+        "bad": "import vm from 'node:vm';\n// run the user's formula in a sandbox\nexport const run = (userCode: string) => vm.runInNewContext(userCode, {}, {timeout: 50});",
+        "good": "import ivm from 'isolated-vm';\n// run the user's formula in a sandbox\nexport async function run(userCode: string) {\n  const iso = new ivm.Isolate({memoryLimit: 32});\n  const ctx = await iso.createContext();\n  return ctx.eval(userCode, {timeout: 50});\n}"
+      }
+    },
+    {
+      "id": "rust-lsp-char-count-columns",
+      "severity": "medium",
+      "files": "\\.rs$",
+      "when": "\\b(lsp_types|tower_lsp(_server)?|lsp_server|async_lsp)\\b",
+      "unless": "encode_utf16|utf16|Utf16|UTF16|PositionEncodingKind|position_encoding|line_index|LineIndex",
+      "match": "\\bPosition\\s*(::new\\(|\\{)[^;\\n]{0,160}\\.chars\\(\\)\\s*\\.count\\(\\)|\\bcharacter\\s*:\\s*[^,\\n]{0,80}\\.chars\\(\\)\\s*\\.count\\(\\)",
+      "message": "LSP column computed with chars().count() (code points); LSP defaults to UTF-16 units, so positions drift after emoji or astral characters.",
+      "fix": "Negotiate positionEncoding (utf-8 if the client offers it) or convert with encode_utf16().count() via one line index; keep byte offsets internally.",
+      "see": "language-servers.md",
+      "examples": {
+        "path": "crates/lsp/src/diagnostics.rs",
+        "bad": "use tower_lsp_server::lsp_types::Position;\nfn pos(line: u32, text: &str) -> Position {\n    Position::new(line, text.chars().count() as u32)\n}",
+        "good": "use tower_lsp_server::lsp_types::Position;\nfn pos(line: u32, text: &str) -> Position {\n    Position::new(line, text.encode_utf16().count() as u32)\n}"
+      }
+    }
+  ]
+}

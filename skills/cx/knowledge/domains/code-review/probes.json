@@ -1,0 +1,159 @@
+{
+  "domain": "code-review",
+  "probes": [
+    {
+      "id": "async-foreach-callback",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?)$",
+      "match": "\\.forEach\\(\\s*async\\b",
+      "message": "async callback passed to forEach: nothing awaits it, so the function returns before the work ends and rejections go unhandled.",
+      "fix": "Use for...of with await for sequential work, or await Promise.all(items.map(async ...)) with a concurrency cap for parallel work.",
+      "see": "language-bug-patterns.md",
+      "examples": {
+        "path": "src/jobs/notify.ts",
+        "bad": "users.forEach(async (u) => {\n  await sendEmail(u.email);\n});",
+        "good": "for (const u of users) {\n  await sendEmail(u.email);\n}"
+      }
+    },
+    {
+      "id": "async-promise-executor",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|cjs)$",
+      "match": "\\bnew\\s+Promise\\s*(?:<[^>\\n]{0,80}>)?\\(\\s*async\\b",
+      "message": "async function as a Promise executor: a throw or rejected await inside it is lost (the outer promise never settles), so the caller hangs instead of failing.",
+      "fix": "Drop the wrapper and use an async function directly, or keep a sync executor and call reject(err) in a catch.",
+      "see": "language-bug-patterns.md",
+      "examples": {
+        "path": "src/lib/upload.ts",
+        "bad": "export function upload(file: File) {\n  return new Promise(async (resolve, reject) => {\n    const url = await sign(file.name);\n    resolve(await put(url, file));\n  });\n}",
+        "good": "export async function upload(file: File) {\n  const url = await sign(file.name);\n  return put(url, file);\n}"
+      }
+    },
+    {
+      "id": "async-effect-callback",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?)$",
+      "match": "\\buse(?:Layout)?Effect\\(\\s*async\\b",
+      "message": "async function passed to useEffect: it returns a promise instead of a cleanup, so React cannot cancel it and stale responses overwrite newer state.",
+      "fix": "Define the async function inside the effect, call it, and return a cleanup that ignores or aborts the stale request (AbortController or an ignore flag).",
+      "see": "language-bug-patterns.md",
+      "examples": {
+        "path": "src/components/Profile.tsx",
+        "bad": "useEffect(async () => {\n  const res = await fetch(`/api/users/${id}`);\n  setUser(await res.json());\n}, [id]);",
+        "good": "useEffect(() => {\n  const ctrl = new AbortController();\n  (async () => {\n    const res = await fetch(`/api/users/${id}`, { signal: ctrl.signal });\n    setUser(await res.json());\n  })().catch(() => {});\n  return () => ctrl.abort();\n}, [id]);"
+      }
+    },
+    {
+      "id": "mutable-default-argument",
+      "severity": "low",
+      "files": "\\.py$",
+      "match": "^[ \\t]*(async[ \\t]+)?def[ \\t]+\\w+\\([^)]{0,300}=[ \\t]*(\\[\\]|\\{\\}|set\\(\\)|list\\(\\)|dict\\(\\))[ \\t]*[,)]",
+      "message": "Mutable default argument: the same list or dict is shared by every call, so data from one call leaks into the next.",
+      "fix": "Default to None and create the object inside: def f(items=None): items = [] if items is None else items.",
+      "see": "language-bug-patterns.md",
+      "examples": {
+        "path": "app/cart.py",
+        "bad": "def add_item(item, cart=[]):\n    cart.append(item)\n    return cart",
+        "good": "def add_item(item, cart=None):\n    cart = [] if cart is None else cart\n    cart.append(item)\n    return cart"
+      }
+    },
+    {
+      "id": "python-default-arg-evaluated-once",
+      "severity": "medium",
+      "files": "\\.py$",
+      "match": "^[ \\t]*(?:async[ \\t]+)?def[ \\t]+\\w+\\([^)]{0,300}=[ \\t]*(?:datetime\\.(?:datetime\\.)?(?:now|utcnow|today)|date\\.today|time\\.(?:time|monotonic)|uuid\\.uuid4|uuid4|random\\.\\w+|secrets\\.\\w+)\\(\\)",
+      "message": "Default argument calls now()/uuid4()/random at definition time: every call reuses the same timestamp or id, giving stale dates and duplicate keys.",
+      "fix": "Default to None and compute inside: def f(at: datetime | None = None): at = at or datetime.now(UTC).",
+      "see": "language-bug-patterns.md",
+      "examples": {
+        "path": "app/models/events.py",
+        "bad": "def record_event(name: str, at=datetime.now(), event_id=uuid4()):\n    db.insert(name=name, at=at, id=event_id)\n",
+        "good": "def record_event(name: str, at=None, event_id=None):\n    db.insert(name=name, at=at or datetime.now(UTC), id=event_id or uuid4())\n"
+      }
+    },
+    {
+      "id": "identity-compare-literal",
+      "severity": "medium",
+      "files": "\\.py$",
+      "match": "^[ \\t]*(if|elif|while|assert|return)\\b[^#\\n]{0,80}?\\bis[ \\t]+(not[ \\t]+)?([\"'][^\"'\\n]{0,40}[\"']|-?\\d+(\\.\\d+)?)(?=[ \\t]*[:)\\],]|[ \\t]+(and|or|else)\\b|[ \\t]*$)",
+      "message": "is compares identity, not value: x is 'admin' or n is 1000 can be False for equal values (CPython warns with SyntaxWarning).",
+      "fix": "Use == / != for strings and numbers; keep is only for None, True, False and sentinels.",
+      "see": "language-bug-patterns.md",
+      "examples": {
+        "path": "app/auth/roles.py",
+        "bad": "if user.role is 'admin':\n    grant_all(user)",
+        "good": "if user.role == 'admin':\n    grant_all(user)"
+      }
+    },
+    {
+      "id": "python-assert-for-auth",
+      "severity": "medium",
+      "files": "^(?!(?:.*/)?(?:tests?|testing|examples?)/)(?!.*(?:^|/)(?:test_[^/]*|pytest_[^/]*|[^/]*_test|conftest|[^/]*_examples?)\\.py$).*\\.py$",
+      "match": "^[ \\t]*assert[ \\t]+(?:not[ \\t]+)?[^\\n#]{0,120}\\b(?:is_admin|is_realm_admin|is_staff|is_superuser|has_perms?|has_permission|has_access|can_\\w+|is_owner|owner_id|tenant_id|authorized|permitted)\\b",
+      "message": "Permission check written as assert: python -O / PYTHONOPTIMIZE strip asserts, so if nothing else guards the path the action runs for anyone.",
+      "fix": "Use an explicit check that raises: if not request.user.is_authenticated: raise PermissionDenied (or return 403); keep assert for internal invariants only.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "app/views/billing.py",
+        "bad": "def refund(request, order_id):\n    order = Order.objects.get(pk=order_id)\n    assert request.user.has_perm('billing.refund')\n    return do_refund(order)",
+        "good": "def refund(request, order_id):\n    order = Order.objects.get(pk=order_id)\n    if not request.user.has_perm('billing.refund'):\n        raise PermissionDenied('refund requires billing.refund')\n    return do_refund(order)"
+      }
+    },
+    {
+      "id": "nan-equality-check",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|cjs|py)$",
+      "match": "^(?![ \\t]*(?://|#|\\*|/\\*))[^\\n]{0,200}?(?:[!=]==?[ \\t]*(?:NaN\\b|Number\\.NaN\\b|float\\([\"']nan[\"']\\)|math\\.nan\\b|np\\.nan\\b|numpy\\.nan\\b)|\\b(?:Number\\.)?NaN[ \\t]*[!=]==?)",
+      "message": "Comparison with NaN using ==/===/!=: NaN never equals anything (even itself), so the check is always false (or always true for !=).",
+      "fix": "Use Number.isNaN(x) in JS, math.isnan(x) / pandas isna() in Python.",
+      "see": "language-bug-patterns.md",
+      "examples": {
+        "path": "src/report/totals.ts",
+        "bad": "const price = parseFloat(input);\nif (price === NaN) throw new Error('bad price');",
+        "good": "const price = parseFloat(input);\nif (Number.isNaN(price)) throw new Error('bad price');"
+      }
+    },
+    {
+      "id": "indexof-greater-than-zero",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|cjs|py)$",
+      "match": "(?:\\.indexOf\\((?![ \\t]*[\"'][^\"'\\n][\"'][ \\t]*\\))[^()\\n]{1,80}\\)|\\.find\\([ \\t]*[\"'][^\"'\\n]{2,60}[\"'][ \\t]*\\))[ \\t]*>[ \\t]*0(?![\\d.])",
+      "message": "Membership tested with indexOf/find(...) > 0: a match at position 0 counts as missing, a classic off-by-one that passes most tests.",
+      "fix": "Use includes()/`in`, or compare with !== -1 / >= 0.",
+      "see": "language-bug-patterns.md",
+      "examples": {
+        "path": "src/auth/roles.js",
+        "bad": "function isAdmin(user) {\n  return user.roles.indexOf('admin') > 0;\n}",
+        "good": "function isAdmin(user) {\n  return user.roles.includes('admin');\n}"
+      }
+    },
+    {
+      "id": "ts-ignore-without-reason",
+      "severity": "low",
+      "files": "\\.(m?tsx?|vue|svelte)$",
+      "match": "//[ \\t]*@ts-ignore[ \\t]*$",
+      "message": "@ts-ignore with no reason hides the type error forever, even after the real bug is fixed or a new one appears on that line.",
+      "fix": "Fix the type, or use // @ts-expect-error <reason> so the comment fails once the error is gone.",
+      "see": "MODULE.md#review-checklist",
+      "examples": {
+        "path": "src/api/client.ts",
+        "bad": "// @ts-ignore\nconst user: User = await res.json();",
+        "good": "const user = UserSchema.parse(await res.json());"
+      }
+    },
+    {
+      "id": "eslint-disable-all-rules",
+      "severity": "low",
+      "files": "\\.(m?[jt]sx?|cjs|vue|svelte)$",
+      "match": "/\\*[ \\t]*eslint-disable[ \\t]*\\*/|//[ \\t]*eslint-disable(?:-next-line|-line)?[ \\t]*$",
+      "message": "eslint-disable without a rule name turns off every rule, including security and correctness rules, and hides future violations too.",
+      "fix": "Name the rule and the reason: // eslint-disable-next-line no-await-in-loop -- sequential by design (rate limit).",
+      "see": "MODULE.md#review-checklist",
+      "examples": {
+        "path": "src/jobs/sync.ts",
+        "bad": "for (const page of pages) {\n  // eslint-disable-next-line\n  await sync(page);\n}",
+        "good": "for (const page of pages) {\n  // eslint-disable-next-line no-await-in-loop -- API allows one request at a time\n  await sync(page);\n}"
+      }
+    }
+  ]
+}

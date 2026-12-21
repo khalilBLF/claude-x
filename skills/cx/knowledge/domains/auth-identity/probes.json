@@ -1,0 +1,183 @@
+{
+  "domain": "auth-identity",
+  "probes": [
+    {
+      "id": "jwt-decode-as-verify",
+      "severity": "high",
+      "files": "(?:^|/)(?:api|server|routes?|controllers?|handlers?|middlewares?|guards?|auth|lib/auth)/[^\\n]{0,200}\\.(m?[jt]sx?)$|(?:^|/)(?:middleware|proxy|route|hooks\\.server)\\.[jt]s$|\\.server\\.[jt]sx?$",
+      "when": "jsonwebtoken|jwt-decode|jwtDecode|decodeJwt",
+      "match": "\\b(jwt\\.decode|jwtDecode|decodeJwt)\\(\\s*[\\w.]*(?:\\(\\s*['\"])?(token|jwt|authorization|bearer|cookie)\\w*",
+      "flags": "i",
+      "unless": "jwt\\.verify\\(|jwtVerify\\(|verifyToken\\(|getClaims\\(|verifyIdToken\\(",
+      "message": "Server code reads JWT claims with an unverified decode (jwt.decode/jwtDecode/decodeJwt): a forged token with any sub or role is trusted.",
+      "fix": "Verify first: jose jwtVerify(token, JWKS, { issuer, audience, algorithms }) or jsonwebtoken verify with pinned algorithms; decode only after that.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/middleware/auth.ts",
+        "bad": "import jwt from 'jsonwebtoken';\nconst claims = jwt.decode(token);\nreq.user = { id: claims.sub, role: claims.role };",
+        "good": "import jwt from 'jsonwebtoken';\nconst claims = jwt.verify(token, key, { algorithms: ['RS256'], issuer: ISS, audience: AUD });\nreq.user = { id: claims.sub, role: claims.role };"
+      }
+    },
+    {
+      "id": "session-cookie-not-httponly",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s|py)$",
+      "match": "session\\(\\s*\\{[^;]{0,300}\\bhttpOnly\\s*:\\s*false|(\\.cookie|cookies\\.set)\\(\\s*['\"\\x60][\\w-]*(session|sid|auth|access|refresh|jwt)[\\w-]*['\"\\x60][^;\\n]{0,200}\\bhttpOnly\\s*:\\s*false|set_cookie\\(\\s*['\"][\\w-]*(session|sid|auth|access|refresh|jwt)[\\w-]*['\"][^\\n]{0,200}httponly\\s*=\\s*False|SESSION_COOKIE_HTTPONLY\\s*=\\s*False",
+      "message": "Session or auth cookie readable from JavaScript: one XSS turns into account takeover.",
+      "fix": "Set httpOnly: true, secure: true, sameSite: \"lax\" (Django SESSION_COOKIE_HTTPONLY = True); put any value JS needs in a separate non-secret cookie.",
+      "see": "MODULE.md#defaults",
+      "examples": {
+        "path": "src/server/session.ts",
+        "bad": "app.use(session({ secret, cookie: { httpOnly: false, secure: true, sameSite: 'lax' } }));",
+        "good": "app.use(session({ secret, cookie: { httpOnly: true, secure: true, sameSite: 'lax' } }));"
+      }
+    },
+    {
+      "id": "session-not-regenerated",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s)$",
+      "when": "express-session|req\\.session",
+      "match": "req\\.session\\.(user|userId|user_id|uid|account|accountId)\\w*\\s*=(?!=)",
+      "unless": "\\.regenerate\\(",
+      "message": "User is written into the existing session without regenerating its id: a pre-planted session id (fixation) becomes a logged-in session.",
+      "fix": "Call req.session.regenerate() at login (and on privilege change), set the user inside its callback, then save.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/routes/login.ts",
+        "bad": "if (await verifyPassword(user, pw)) {\n  req.session.userId = user.id;\n  res.redirect('/');\n}",
+        "good": "if (await verifyPassword(user, pw)) {\n  req.session.regenerate((err) => { if (err) return next(err); req.session.userId = user.id; req.session.save(() => res.redirect('/')); });\n}"
+      }
+    },
+    {
+      "id": "role-from-user-metadata",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|sql|py)$",
+      "match": "user_metadata(?:\\??\\.|\\[\\s*['\"])(role|roles|is_?admin|isAdmin|plan|tier|org_?id|orgId|tenant\\w*)\\b|raw_user_meta_data\\s*->>?\\s*'(role|is_admin|plan|org_id|tenant_id)'|'user_metadata'\\s*->>?\\s*'(role|is_admin|plan|org_id|tenant_id)'",
+      "message": "Authorization reads user_metadata, which the user can edit with their own session: anyone can grant themselves a role or tenant.",
+      "fix": "Keep roles and tenant in app_metadata (raw_app_meta_data) or a server-owned membership table and read them only from there.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "supabase/migrations/20261201_policies.sql",
+        "bad": "create policy admin_all on invoices for all to authenticated\nusing ( (auth.jwt() -> 'user_metadata' ->> 'role') = 'admin' );",
+        "good": "create policy admin_all on invoices for all to authenticated\nusing ( (auth.jwt() -> 'app_metadata' ->> 'role') = 'admin' );"
+      }
+    },
+    {
+      "id": "rls-write-using-true",
+      "severity": "high",
+      "files": "\\.sql$",
+      "match": "create\\s+policy[^;]{0,300}\\bfor\\s+(all|update|delete)\\b[^;]{0,300}using\\s*\\(\\s*true\\s*\\)",
+      "flags": "i",
+      "message": "RLS policy lets every role it targets update or delete every row: RLS is on but protects nothing.",
+      "fix": "Scope using/with check to ownership or membership, e.g. using (owner_id = (select auth.uid())), and add a deny test per role.",
+      "see": "authorization-models.md",
+      "examples": {
+        "path": "supabase/migrations/20261201_notes.sql",
+        "bad": "create policy notes_write on notes for update to authenticated using (true);",
+        "good": "create policy notes_write on notes for update to authenticated using (owner_id = (select auth.uid())) with check (owner_id = (select auth.uid()));"
+      }
+    },
+    {
+      "id": "supabase-getsession-on-server",
+      "severity": "high",
+      "files": "(^|/)(middleware|route|actions?)\\.[jt]s$|\\.server\\.[jt]s$|\\+(page|layout)\\.server\\.[jt]s$|\\+server\\.[jt]s$|(^|/)(app/api|pages/api|server|api)/[^.]{1,120}\\.[jt]s$",
+      "match": "auth\\.getSession\\(\\)",
+      "unless": "auth\\.getUser\\(|auth\\.getClaims\\(",
+      "message": "Server code trusts supabase.auth.getSession(): it reads the cookie without revalidating it, so a tampered or revoked session passes as logged in.",
+      "fix": "On the server use supabase.auth.getClaims() (verifies the JWT, JWKS with asymmetric keys) or getUser() before any authorization decision.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "app/api/orders/route.ts",
+        "bad": "const { data: { session } } = await supabase.auth.getSession();\nif (!session) return new Response('unauthorized', { status: 401 });\nreturn listOrders(session.user.id);",
+        "good": "const { data, error } = await supabase.auth.getClaims();\nif (error || !data) return new Response('unauthorized', { status: 401 });\nreturn listOrders(data.claims.sub);"
+      }
+    },
+    {
+      "id": "drf-default-allow-any",
+      "severity": "high",
+      "files": "settings[^/]{0,40}\\.py$|(^|/)settings/[^/]+\\.py$",
+      "match": "['\"]DEFAULT_PERMISSION_CLASSES['\"]\\s*:\\s*[\\[(]\\s*['\"]rest_framework\\.permissions\\.AllowAny['\"]",
+      "message": "Django REST Framework defaults every view to AllowAny: any endpoint that forgets permission_classes is public.",
+      "fix": "Default to IsAuthenticated (or a stricter project class) and opt public views in explicitly with permission_classes = [AllowAny].",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "config/settings.py",
+        "bad": "REST_FRAMEWORK = {\n    'DEFAULT_PERMISSION_CLASSES': ['rest_framework.permissions.AllowAny'],\n}",
+        "good": "REST_FRAMEWORK = {\n    'DEFAULT_PERMISSION_CLASSES': ['rest_framework.permissions.IsAuthenticated'],\n}"
+      }
+    },
+    {
+      "id": "security-definer-no-search-path",
+      "severity": "high",
+      "files": "\\.sql$",
+      "match": "\\bsecurity\\s+definer\\b",
+      "flags": "i",
+      "unless": "search_path",
+      "message": "SECURITY DEFINER function without a fixed search_path: a caller can shadow tables or functions and run code with the owner rights (RLS bypass).",
+      "fix": "Add set search_path = '' and schema-qualify every object; keep such helpers in a schema the API does not expose; revoke execute from public.",
+      "see": "authorization-models.md",
+      "examples": {
+        "path": "supabase/migrations/20261202_helpers.sql",
+        "bad": "create function private.is_member(org uuid) returns boolean\nlanguage sql security definer as $$\n  select exists (select 1 from memberships where org_id = org and user_id = auth.uid());\n$$;",
+        "good": "create function private.is_member(org uuid) returns boolean\nlanguage sql security definer set search_path = '' as $$\n  select exists (select 1 from public.memberships where org_id = org and user_id = auth.uid());\n$$;"
+      }
+    },
+    {
+      "id": "oauth-link-by-unverified-email",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|py|rb|php|go)$",
+      "match": "allowDangerousEmailAccountLinking\\s*:\\s*true|\\bwhere\\s*:\\s*\\{\\s*email\\s*:\\s*(?:profile|userInfo|userinfo|claims|idTokenClaims|providerUser|githubUser|googleUser|oauthUser)\\??\\.email\\b|\\.(?:filter|get|filter_by)\\(\\s*email\\s*=\\s*(?:userinfo|user_info|claims|profile|id_info|idinfo)\\s*\\[\\s*['\"]email['\"]\\s*\\]",
+      "unless": "email_verified|emailVerified|verified_email|is_email_verified",
+      "message": "Social login links the existing account by IdP email without checking it is verified: whoever registers that email at a provider takes the account.",
+      "fix": "Key identities by (issuer, sub); link to an existing user only when email_verified is true for a trusted IdP and the user proves control of the account (sign in or email link).",
+      "see": "oauth-oidc.md",
+      "examples": {
+        "path": "src/auth/callback.ts",
+        "bad": "const existing = await prisma.user.findUnique({ where: { email: profile.email } });\nif (existing) await linkAccount(existing.id, profile);",
+        "good": "if (!profile.email_verified) throw new Error(\"unverified email\");\nconst existing = await prisma.user.findUnique({ where: { email: profile.email } });\nif (existing) await requireProofOfOwnership(existing.id, profile);"
+      }
+    },
+    {
+      "id": "oauth-redirect-uri-from-request",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|py|rb|php|go)$",
+      "match": "\\bredirect_?uri['\"]?\\s*[:=]\\s*(?:req|request|ctx\\.request|params)\\.(?:query|body|args|GET|form|params)\\b|\\bredirect_?uri['\"]?\\s*[:=]\\s*(?:searchParams|url\\.searchParams)\\.get\\(",
+      "message": "OAuth redirect_uri taken from the incoming request: authorization codes can be sent to an attacker-chosen URL (account takeover).",
+      "fix": "Use a fixed redirect URI per environment from config; if several are needed, pick by key from an allowlist and require exact string match.",
+      "see": "oauth-oidc.md",
+      "examples": {
+        "path": "src/auth/login.ts",
+        "bad": "const url = buildAuthorizeUrl({ client_id: ID, redirect_uri: req.query.redirect_uri, state });",
+        "good": "const url = buildAuthorizeUrl({ client_id: ID, redirect_uri: config.oauthRedirectUri, state });"
+      }
+    },
+    {
+      "id": "oauth-deprecated-grant",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|py|rb|php|go|kt|java|cs|dart|swift)$",
+      "match": "\\bresponse_type['\"]?\\s*[:=,]\\s*['\"](?:id_token[ +])?token['\"]|\\bgrant_type['\"]?\\s*[:=,]\\s*['\"]password['\"]|\\bresponse_type=(?:id_token(?:%20|\\+))?token\\b",
+      "message": "Implicit flow or password grant: removed in OAuth 2.1 and RFC 9700; tokens leak through URLs/history or the app handles user passwords.",
+      "fix": "Use the authorization code flow with PKCE (response_type=code) in the system browser; for first-party login use your own session endpoint, not the password grant.",
+      "see": "oauth-oidc.md",
+      "examples": {
+        "path": "src/auth/spa-login.ts",
+        "bad": "const params = { client_id: ID, response_type: 'token', redirect_uri: REDIRECT };",
+        "good": "const params = { client_id: ID, response_type: 'code', code_challenge, code_challenge_method: 'S256', redirect_uri: REDIRECT };"
+      }
+    },
+    {
+      "id": "jwt-long-lived-access-token",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?)$",
+      "match": "\\bjwt\\.sign\\((?![^\\n]{0,300}refresh)[^\\n]{0,300}\\bexpiresIn\\s*:\\s*['\"](?:(?:[3-9]\\d|[1-9]\\d{2,})\\s*d(?:ays?)?|\\d+\\s*y(?:ears?)?)['\"]",
+      "message": "Access JWT valid for a month or more: a stolen token keeps working long after logout or password change, with no revocation.",
+      "fix": "Issue access tokens for 5-15 minutes plus a rotating refresh token (or use server sessions); add a per-user tokens_valid_after check for emergency revocation.",
+      "see": "sessions-lifecycle-recovery.md",
+      "examples": {
+        "path": "src/auth/tokens.ts",
+        "bad": "const token = jwt.sign({ sub: user.id, role: user.role }, key, { algorithm: 'ES256', expiresIn: '90d' });",
+        "good": "const token = jwt.sign({ sub: user.id, role: user.role }, key, { algorithm: 'ES256', expiresIn: '10m' });"
+      }
+    }
+  ]
+}

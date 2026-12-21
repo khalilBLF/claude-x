@@ -1,0 +1,179 @@
+{
+  "domain": "arabic-rtl-i18n",
+  "probes": [
+    {
+      "id": "physical-css-property",
+      "severity": "low",
+      "files": "\\.(css|scss|sass|less|styl)$",
+      "match": "^\\s*(?:margin|padding|border)-(?:left|right)(?:-\\w+)?\\s*:(?!\\s*0(?:px|rem|em)?\\s*(?:!important)?\\s*[;}])(?!\\s*auto\\s*;\\s{0,20}margin-right\\s*:\\s*auto)(?<!margin-left\\s*:\\s*auto\\s*;\\s{0,20}margin-right\\s*:)|\\b(?:text-align|float)\\s*:\\s*(?:left|right)\\b",
+      "unless": "\\[dir=[\"']?rtl|:dir\\(rtl\\)|\\.rtl\\b|-inline-(?:start|end)",
+      "message": "Physical left/right spacing or alignment: the Arabic (RTL) layout keeps the LTR side, so gaps and alignment land on the wrong edge.",
+      "fix": "Use logical properties: margin-inline-start/end, padding-inline-*, border-inline-*, text-align: start/end, float: inline-start.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "src/styles/card.css",
+        "bad": ".card {\n  margin-left: 16px;\n  text-align: left;\n}",
+        "good": ".card {\n  margin-inline-start: 16px;\n  text-align: start;\n}"
+      }
+    },
+    {
+      "id": "tailwind-physical-utility",
+      "severity": "low",
+      "files": "\\.(jsx|tsx|vue|svelte|astro|html)$",
+      "match": "\\bclass(?:Name)?=[\"'{`][^\"'`]{0,400}?(?<![\\w:-])(?:-?m[lr]|p[lr]|border-[lr]|rounded-[lr]|left|right)-(?:\\d|px|auto|\\[)|\\bclass(?:Name)?=[\"'{`][^\"'`]{0,400}?(?<![\\w:-])text-(?:left|right)\\b",
+      "unless": "\\brtl:|\\bltr:",
+      "message": "Tailwind physical utilities (ml-/pr-/text-left/left-): in dir=rtl they do not flip, so the Arabic layout is mirrored wrong.",
+      "fix": "Use logical utilities: ms-/me-, ps-/pe-, start-/end-, text-start/text-end, border-s/e, rounded-s/e (or add rtl: variants where truly physical).",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "app/components/Price.tsx",
+        "bad": "<span className=\"ml-2 text-left font-bold\">{price}</span>",
+        "good": "<span className=\"ms-2 text-start font-bold\">{price}</span>"
+      }
+    },
+    {
+      "id": "rtl-lang-without-dir",
+      "severity": "medium",
+      "files": "\\.(html?|jsx|tsx|vue|svelte|astro|php|erb|twig|blade\\.php|hbs|ejs|liquid)$",
+      "match": "<html\\b(?=[^>]{0,300}\\blang=[\"'{]?[\"']?(?:ar|fa|he|ur|ckb|ps)(?:[-_][A-Za-z]{2})?[\"'}]?[\\s>/])(?![^>]{0,300}\\bdir=)",
+      "message": "Page declares an RTL language without dir: lang never sets direction, so Arabic text, punctuation and layout render left-to-right.",
+      "fix": "Set lang and dir together from the locale: <html lang=\"ar-DZ\" dir=\"rtl\"> (dynamic: dir={isRtl(locale) ? 'rtl' : 'ltr'}).",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "public/index.html",
+        "bad": "<!doctype html>\n<html lang=\"ar\">\n<head><meta charset=\"utf-8\"></head>",
+        "good": "<!doctype html>\n<html lang=\"ar\" dir=\"rtl\">\n<head><meta charset=\"utf-8\"></head>"
+      }
+    },
+    {
+      "id": "css-direction-on-root",
+      "severity": "low",
+      "files": "\\.(css|scss|sass|less)$",
+      "match": "(?:^|[\\s,}])(?:html|body|:root)\\s*\\{[^}]{0,400}\\bdirection\\s*:\\s*rtl",
+      "message": "Base direction set with CSS direction: screen readers, form controls, dir=auto and :dir() do not see it, and bidi isolation breaks.",
+      "fix": "Remove the CSS rule and put dir=\"rtl\" (with lang) on the html element from the active locale.",
+      "see": "MODULE.md#defaults",
+      "examples": {
+        "path": "src/global.css",
+        "bad": "body {\n  font-family: 'IBM Plex Sans Arabic', sans-serif;\n  direction: rtl;\n}",
+        "good": "body {\n  font-family: 'IBM Plex Sans Arabic', sans-serif;\n}"
+      }
+    },
+    {
+      "id": "concatenated-translations",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|vue|svelte|py)$",
+      "match": "\\bt\\(\\s*['\"][\\w.:-]{1,80}['\"]\\s*\\)\\s*\\+\\s*(?:[\\w$]|['\"`][^'\"`\\n]{0,40}?(?<!\\\\)[A-Za-z\\u00c0-\\u00d6\\u00d8-\\u00f6\\u00f8-\\u024f\\u0600-\\u06ff]|['\"`][^'\"`\\n]{0,6}['\"`]\\s*\\+\\s*(?!(?:this\\.|i18n\\.)?t\\()[\\w$])|(?:[\\w)]|[A-Za-z\\u00c0-\\u00d6\\u00d8-\\u00f6\\u00f8-\\u024f\\u0600-\\u06ff]\\s?['\"`]|[\\w)]\\s*\\+\\s*['\"`][^'\"`\\n]{0,6}['\"`])\\s*\\+\\s*\\bt\\(\\s*['\"][\\w.:-]{1,80}['\"]\\s*\\)|\\$\\{\\s*t\\(\\s*['\"][\\w.:-]{1,80}['\"]\\s*\\)\\s*\\}(?:[^`\\n$]|\\$(?!\\{\\s*t\\())(?:[^`\\n$]|\\$(?!\\{\\s*t\\())*?(?:(?<!\\\\)[A-Za-z\\u00c0-\\u00d6\\u00d8-\\u00f6\\u00f8-\\u024f\\u0600-\\u06ff]|\\$\\{\\s*[\\w.]+\\s*\\})(?:[^`\\n$]|\\$(?!\\{\\s*t\\())*?\\$\\{\\s*t\\(|\\b_\\(\\s*['\"][^'\"\\n]{1,80}['\"]\\s*\\)\\s*\\+\\s*\\w",
+      "message": "Sentence built by concatenating translated fragments: Arabic word order, gender and six plural forms cannot be expressed, translators see fragments.",
+      "fix": "One message per sentence with placeholders and plural/select: t('cart.items', { count }) / ICU {count, plural, ...}; let Intl format the numbers.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/components/Cart.tsx",
+        "bad": "const label = t('cart.you_have') + ' ' + count + ' ' + t('cart.items');",
+        "good": "const label = t('cart.items_count', { count });"
+      }
+    },
+    {
+      "id": "arabic-plural-two-forms",
+      "severity": "medium",
+      "files": "(^|/)(?:app_|intl_|messages_)?ar(?:[-_][A-Za-z]{2})?(?:\\.json|\\.arb|/[\\w.-]+\\.json)$",
+      "match": "\\bplural\\s*,\\s*(?:=0\\s*\\{[^{}]{0,200}\\}\\s*)?one\\s*\\{[^{}]{0,200}\\}\\s*other\\s*\\{|\"([\\w.-]+)_one\"\\s*:[^\\n]{0,300}\\n\\s*\"\\1_other\"\\s*:",
+      "unless": "\\bfew\\s*\\{|\"[\\w.-]+_few\"\\s*:",
+      "message": "Arabic message has only one/other plural forms: 2, 3-10 and 11-99 render ungrammatical (\"3 \u0645\u0646\u062a\u062c\", \"11 \u0645\u0646\u062a\u062c\u0627\u062a\").",
+      "fix": "Define all six CLDR categories for ar (zero, one, two, few, many, other) or =0 + five; test counts 0, 1, 2, 3, 11, 100, 101.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "locales/ar.json",
+        "bad": "{ \"items\": \"{count, plural, one {\u0645\u0646\u062a\u062c \u0648\u0627\u062d\u062f} other {# \u0645\u0646\u062a\u062c\u0627\u062a}}\" }",
+        "good": "{ \"items\": \"{count, plural, =0 {\u0644\u0627 \u0645\u0646\u062a\u062c\u0627\u062a} one {\u0645\u0646\u062a\u062c \u0648\u0627\u062d\u062f} two {\u0645\u0646\u062a\u062c\u0627\u0646} few {# \u0645\u0646\u062a\u062c\u0627\u062a} many {# \u0645\u0646\u062a\u062c\u064b\u0627} other {# \u0645\u0646\u062a\u062c}}\" }"
+      }
+    },
+    {
+      "id": "implicit-locale-format",
+      "severity": "low",
+      "files": "\\.(m?[jt]sx?|vue|svelte|astro)$",
+      "match": "\\.toLocale(?:Date|Time)?String\\(\\s*\\)|\\bnew\\s+Intl\\.(?:NumberFormat|DateTimeFormat|RelativeTimeFormat|PluralRules|ListFormat)\\(\\s*\\)",
+      "message": "Formatting with the runtime's default locale: server and browser disagree (hydration mismatch), and ar users get en digits/months or vice versa.",
+      "fix": "Pass the active locale (and options) explicitly: n.toLocaleString(locale), new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeZone }).",
+      "see": "locale-routing-and-translation.md",
+      "examples": {
+        "path": "components/OrderRow.tsx",
+        "bad": "<td>{new Date(order.createdAt).toLocaleDateString()}</td>",
+        "good": "<td>{new Date(order.createdAt).toLocaleDateString(locale, { timeZone: 'Africa/Algiers' })}</td>"
+      }
+    },
+    {
+      "id": "arabic-search-not-normalized",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|py|php|rb|sql)$",
+      "when": "[\\u0600-\\u06FF]|arabic|ar-DZ|\\bar_DZ\\b",
+      "flags": "i",
+      "match": "\\b(?:I?LIKE)\\s+(?:['\"]%|concat\\(\\s*['\"]%|'%'\\s*\\|\\|)|\\.(?:includes|indexOf|startsWith)\\(\\s*(?:query|q|search\\w*|term|keyword|needle)\\b|__icontains\\b",
+      "unless": "normali[sz]e|arKey|ar_key|search_key|unaccent|DIAC|tashkeel|u064B|u0640",
+      "message": "Arabic search compares raw text: \u0623\u062d\u0645\u062f/\u0627\u062d\u0645\u062f, \u0629/\u0647, \u0649/\u064a, tatweel, diacritics and Arabic-Indic digits all miss each other.",
+      "fix": "Match on a normalized key (strip diacritics/tatweel, unify alef/ya/taa marbuta, ASCII digits) stored in an indexed column; show the original text.",
+      "see": "text-search-input.md",
+      "examples": {
+        "path": "src/search/products.ts",
+        "bad": "// arabic product names\nconst rows = await db.query(\"SELECT * FROM products WHERE name ILIKE '%' || $1 || '%'\", [q]);",
+        "good": "// arabic product names\nconst rows = await db.query(\"SELECT * FROM products WHERE search_key LIKE '%' || $1 || '%'\", [arKey(q)]);"
+      }
+    },
+    {
+      "id": "rtl-check-exact-ar-equality",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|vue|svelte|astro|dart|py)$",
+      "match": "\\b(?:locale|lang|language|lng|currentLocale|i18n\\.language)\\s*===?\\s*['\"]ar['\"][^\\n]{0,40}['\"]rtl['\"]",
+      "message": "Direction decided by locale == 'ar': region tags like ar-DZ/ar-SA fall through to LTR, and fa/he/ur are never RTL.",
+      "fix": "Use one dirOf(locale) helper: Intl.Locale getTextInfo().direction (or the older textInfo getter), falling back to a set of RTL base languages.",
+      "see": "rtl-components-and-widgets.md",
+      "examples": {
+        "path": "src/i18n/dir.ts",
+        "bad": "export const dir = (locale: string) => locale === 'ar' ? 'rtl' : 'ltr';",
+        "good": "const RTL = new Set(['ar', 'fa', 'he', 'ur']);\nexport const dir = (locale: string) => RTL.has(new Intl.Locale(locale).language) ? 'rtl' : 'ltr';"
+      }
+    },
+    {
+      "id": "bidi-control-in-source",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|py|go|rs|java|kt|cs|c|cc|cpp|h|hpp|rb|php|swift|sql|sh)$",
+      "match": "[\\u202a-\\u202e\\u2066-\\u2069]",
+      "message": "Raw bidi control character in source (Trojan Source, CVE-2021-42574): code can display in a different order than it compiles.",
+      "fix": "Remove the invisible character; if a string needs an isolate, write the escape sequence so reviewers can see it.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "src/auth/check.js",
+        "bad": "if (role !== 'admin\u202e \u2066// check\u2069 \u2066') {\n  deny();\n}",
+        "good": "const FSI = '\\\\u2068';\nif (role !== 'admin') {\n  deny();\n}"
+      }
+    },
+    {
+      "id": "letter-spacing-on-arabic",
+      "severity": "low",
+      "files": "\\.(css|scss|sass|less)$",
+      "match": "(?::lang\\(ar[\\w-]{0,6}\\)|\\[dir=[\"']?rtl[\"']?\\]|:dir\\(rtl\\)|\\[lang[\\^|]?=[\"']?ar)[^{}\\n]{0,160}\\{[^}]{0,400}?letter-spacing\\s*:\\s*-?(?:[1-9]|0?\\.0{0,3}[1-9])[^;}\\n]{0,40}",
+      "message": "letter-spacing on Arabic text breaks the joins between letters: words render as disconnected glyphs.",
+      "fix": "Set letter-spacing: 0 (or normal) for Arabic/RTL selectors; use word-spacing or weight for emphasis instead.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/styles/headings.css",
+        "bad": "[dir=\"rtl\"] h1 {\n  letter-spacing: 0.05em;\n}",
+        "good": "[dir=\"rtl\"] h1 {\n  letter-spacing: 0;\n}"
+      }
+    },
+    {
+      "id": "rtl-row-reverse-double-flip",
+      "severity": "medium",
+      "files": "\\.(css|scss|sass|less|jsx|tsx|vue|svelte|astro|html)$",
+      "match": "\\brtl:flex-row-reverse\\b|(?:\\[dir=[\"']?rtl[\"']?\\]|:dir\\(rtl\\)|\\.rtl\\b)[^{}\\n]{0,160}\\{[^}]{0,300}?flex-direction\\s*:\\s*row-reverse",
+      "message": "row-reverse applied for RTL: flex already follows dir, so the row flips twice and Arabic layout ends up in LTR order.",
+      "fix": "Delete the RTL row-reverse; keep flex-direction: row and use logical spacing (gap, margin-inline-*). Reverse only for a deliberate visual order.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "src/components/Toolbar.tsx",
+        "bad": "<div className=\"flex rtl:flex-row-reverse gap-2\">{items}</div>",
+        "good": "<div className=\"flex gap-2\">{items}</div>"
+      }
+    }
+  ]
+}

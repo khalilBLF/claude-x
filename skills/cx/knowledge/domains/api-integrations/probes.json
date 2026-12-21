@@ -1,0 +1,190 @@
+{
+  "domain": "api-integrations",
+  "probes": [
+    {
+      "id": "retry-after-ignored",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|py|go|rb|php)$",
+      "match": "\\bstatus(?:_?code|Code)?\\s*===?\\s*429\\b|===?\\s*http\\.StatusTooManyRequests\\b|\\b429\\s*===?\\s*[\\w.]*status|^[ \\t]*case\\s+(?:429|http\\.StatusTooManyRequests)\\s*:",
+      "flags": "i",
+      "unless": "[Rr]etry[-_ ]?[Aa]fter|RetryAfter|[Rr]ate[Ll]imit[-_]?[Rr]eset|rate_limit_reset|ratelimit-reset",
+      "message": "Client handles 429 but never reads Retry-After or the reset header: it retries too early, stays throttled and risks a ban.",
+      "fix": "Read Retry-After (seconds or HTTP-date) and the provider reset header, wait that long (capped by your deadline), otherwise back off with full jitter.",
+      "see": "limits-retries-pagination.md",
+      "examples": {
+        "path": "src/integrations/github.ts",
+        "bad": "if (res.status === 429) {\n  await sleep(1000);\n  return call(req);\n}",
+        "good": "if (res.status === 429) {\n  const s = Number(res.headers.get('retry-after') ?? '1');\n  await sleep(s * 1000);\n  return call(req);\n}"
+      }
+    },
+    {
+      "id": "retry-after-seconds-as-ms",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?)$",
+      "match": "setTimeout\\([^;]{0,120}?,\\s*(?:(?:Number|parseInt|parseFloat)\\(\\s*[\\w.]*[Rr]etry_?[Aa]fter(?!_?(?:[Mm]s|[Mm]illi))[\\w.]*\\s*\\)|[\\w.]*[Rr]etry_?[Aa]fter(?!_?(?:[Mm]s|[Mm]illi))[\\w.]*|(?:Number|parseInt)\\(\\s*[\\w.]*headers\\.get\\(\\s*['\"][Rr]etry-[Aa]fter['\"]\\s*\\)\\s*\\))\\s*\\)|\\bawait\\s+(?:sleep|delay|wait)\\(\\s*(?:Number|parseInt|parseFloat)\\(\\s*[\\w.]*(?:[Rr]etry_?[Aa]fter(?!_?(?:[Mm]s|[Mm]illi))[\\w.]*|headers\\.get\\(\\s*['\"][Rr]etry-[Aa]fter['\"]\\s*\\))\\s*\\)\\s*\\)",
+      "flags": "i",
+      "unless": "[Rr]etry_?[Aa]fter\\w*\\s*=\\s*[^;\\n]{0,80}(?:\\*\\s*1000|1e3|Date\\.parse|getTime\\(\\))",
+      "message": "Retry-After is in seconds but is passed to setTimeout as milliseconds: the client retries ~1000x too early and stays rate limited.",
+      "fix": "Convert: delta-seconds * 1000, or Date.parse(value) - Date.now() for the HTTP-date form; cap by the operation deadline.",
+      "see": "MODULE.md#failure-catalog",
+      "examples": {
+        "path": "src/client/retry.ts",
+        "bad": "const retryAfter = res.headers.get('retry-after');\nawait new Promise((r) => setTimeout(r, Number(retryAfter)));",
+        "good": "const retryAfter = res.headers.get('retry-after');\nawait new Promise((r) => setTimeout(r, Number(retryAfter) * 1000));"
+      }
+    },
+    {
+      "id": "tenacity-retry-forever",
+      "severity": "medium",
+      "files": "\\.py$",
+      "when": "from tenacity|import tenacity",
+      "match": "^[ \\t]*@(?:tenacity\\.)?retry[ \\t]*$|^[ \\t]*@(?:tenacity\\.)?retry\\((?![\\s\\S]{0,400}?\\bstop\\s*=)|\\b(?:Async)?Retrying\\((?![\\s\\S]{0,400}?\\bstop\\s*=)",
+      "message": "tenacity retry without stop=: the default retries forever on any exception, so one dead provider pins a worker indefinitely.",
+      "fix": "Pass stop=stop_after_attempt(3) | stop_after_delay(20), wait=wait_random_exponential(max=30) and retry= only transient errors (or use stamina).",
+      "see": "limits-retries-pagination.md",
+      "examples": {
+        "path": "app/integrations/shop.py",
+        "bad": "from tenacity import retry, wait_exponential\n\n@retry(wait=wait_exponential(max=10))\ndef fetch_orders(client):\n    return client.get('/orders')",
+        "good": "from tenacity import retry, stop_after_attempt, wait_exponential\n\n@retry(wait=wait_exponential(max=10), stop=stop_after_attempt(3))\ndef fetch_orders(client):\n    return client.get('/orders')"
+      }
+    },
+    {
+      "id": "retry-wraps-create-call",
+      "severity": "medium",
+      "files": "\\.(py|m?[jt]s)$",
+      "match": "^[ \\t]*@(?:tenacity\\.|stamina\\.)?retry\\b[^\\n]{0,300}\\n[ \\t]*(?:async[ \\t]+)?def[ \\t]+(?:create|post|send|submit|charge|pay|place|book)\\w*\\(|retryCondition\\s*:\\s*\\(\\s*\\)\\s*=>\\s*true",
+      "unless": "idempotency|Idempotency-Key|idempotent",
+      "message": "Retries wrap a call that creates something, with no idempotency key: a timeout followed by a retry creates it twice.",
+      "fix": "Send an idempotency key derived from your operation id and reuse it on every retry, or look up by your own reference before re-creating.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "app/clients/courier.py",
+        "bad": "@stamina.retry(on=httpx.HTTPError, attempts=3)\ndef create_parcel(client, order):\n    return client.post('/parcels', json=payload(order))",
+        "good": "@stamina.retry(on=httpx.HTTPError, attempts=3)\ndef create_parcel(client, order):\n    headers = {'Idempotency-Key': f'parcel-{order.id}'}\n    return client.post('/parcels', json=payload(order), headers=headers)"
+      }
+    },
+    {
+      "id": "access-token-in-url",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|py|go|rb|php|java|kt)$",
+      "match": "[?&]access_token=(?:\\$\\{|['\"]\\s*\\+|\\{|%s|['\"]\\s*\\.)|params\\s*=\\s*\\{[^}]{0,200}['\"]access_token['\"]",
+      "flags": "i",
+      "message": "Access token sent in the URL query: it lands in proxy, server and analytics logs and in Referer headers.",
+      "fix": "Send it as Authorization: Bearer <token>; only use a query key where the provider requires it, restricted by referrer or IP.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/integrations/graph.ts",
+        "bad": "const r = await fetch(`${BASE}/me?access_token=${token}`);",
+        "good": "const r = await fetch(`${BASE}/me`, { headers: { Authorization: `Bearer ${token}` } });"
+      }
+    },
+    {
+      "id": "token-expiry-without-skew",
+      "severity": "low",
+      "files": "\\.(m?[jt]sx?|py)$",
+      "when": "access_?token|refresh_?token|accessToken|refreshToken",
+      "match": "\\b(?:expires_?at|expiresAt|expiry|token_expiry)\\s*(?:<=?|>=?)\\s*(?:Date\\.now\\(\\)|time\\.time\\(\\)|new Date\\(\\)(?:\\.getTime\\(\\))?)(?!\\s*[+-])|(?:Date\\.now\\(\\)|time\\.time\\(\\))\\s*(?:<=?|>=?)\\s*[\\w.]*(?:expires_?at|expiresAt|expiry)\\b(?!\\s*[+-])",
+      "flags": "i",
+      "unless": "skew|leeway|margin|buffer|grace",
+      "message": "Token expiry checked against now with no margin: the token expires in flight and requests fail with 401 bursts.",
+      "fix": "Refresh early: treat the token as expired when expires_at - now < 60 s (or 10% of its lifetime), and single-flight the refresh.",
+      "see": "auth-and-tokens.md",
+      "examples": {
+        "path": "src/oauth/tokens.ts",
+        "bad": "if (cred.expiresAt <= Date.now()) {\n  cred = await refresh(cred.refreshToken);\n}",
+        "good": "const SKEW_MS = 60_000;\nif (cred.expiresAt - SKEW_MS <= Date.now()) {\n  cred = await refresh(cred.refreshToken);\n}"
+      }
+    },
+    {
+      "id": "cassette-records-secrets",
+      "severity": "high",
+      "tests": true,
+      "files": "(^|/)(tests?|spec|__tests__|fixtures)/.*\\.(py|m?[jt]s)$|(test_|_test|\\.test|\\.spec|conftest)[^/]*\\.(py|m?[jt]s)$",
+      "match": "\\bvcr\\.use_cassette\\(|\\bvcr\\.VCR\\(|^def\\s+vcr_config\\(|\\bnew\\s+Polly\\(|nock\\.back\\.setMode\\(\\s*['\"](?:record|update|wild)",
+      "unless": "filter_headers|before_record_request|before_record\\b|beforePersist|afterRecord|scrub",
+      "message": "HTTP recording without filters: cassettes commit Authorization headers, cookies and tokens to the repository.",
+      "fix": "Filter at record time: vcrpy filter_headers/filter_query_parameters/before_record_response, Polly beforePersist, nock afterRecord; rotate any token already recorded.",
+      "see": "sdk-codegen-and-testing.md",
+      "examples": {
+        "path": "tests/test_github_client.py",
+        "bad": "import vcr\n\n@vcr.use_cassette('tests/cassettes/repos.yaml')\ndef test_list_repos(client):\n    assert client.list_repos()",
+        "good": "import vcr\n\nmy_vcr = vcr.VCR(filter_headers=['authorization', 'cookie'])\n\n@my_vcr.use_cassette('tests/cassettes/repos.yaml')\ndef test_list_repos(client):\n    assert client.list_repos()"
+      }
+    },
+    {
+      "id": "fetch-json-without-status-check",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|py)$",
+      "match": "\\(\\s*await\\s+fetch\\([^;]{0,300}?\\)\\s*\\)\\s*\\.json\\(\\)|\\bfetch\\([^;]{0,300}?\\)\\s*\\.then\\(\\s*\\(?\\s*(\\w+)\\s*\\)?\\s*=>\\s*\\1\\.json\\(\\)\\s*\\)|\\brequests\\.(?:get|post|put|patch|delete)\\([^\\n]{0,300}\\)\\.json\\(\\)|\\b(?:const|let)\\s+(\\w+)\\s*=\\s*await\\s+fetch\\([^;]{0,300}?\\);?\\s*\\n[ \\t]*(?:const|let|return)\\s+(?:\\w+\\s*=\\s*)?await\\s+\\2\\.json\\(\\)",
+      "unless": "\\.ok\\b|raise_for_status|status_code|\\.status\\b",
+      "message": "Response body parsed without checking the status: fetch and requests do not throw on 4xx/5xx, so error bodies flow on as data.",
+      "fix": "Check res.ok / call raise_for_status() first and map the provider error body to a typed error with the request id.",
+      "see": "MODULE.md#failure-catalog",
+      "examples": {
+        "path": "src/integrations/yalidine.ts",
+        "bad": "const wilayas = await (await fetch(`${BASE}/wilayas/`, { headers })).json();",
+        "good": "const res = await fetch(`${BASE}/wilayas/`, { headers });\nif (!res.ok) throw await toProviderError(res);\nconst wilayas = await res.json();"
+      }
+    },
+    {
+      "id": "go-response-body-not-closed",
+      "severity": "medium",
+      "files": "\\.go$",
+      "when": "net/http",
+      "match": "\\b(?:resp|res|response|r)\\w*,\\s*err\\s*:?=\\s*\\w+\\.(?:Do|Get|Post|Head|PostForm)\\(",
+      "unless": "\\.Body\\.Close\\(\\)",
+      "message": "HTTP response body is never closed: each call leaks a connection until the client runs out of sockets.",
+      "fix": "After the error check add defer resp.Body.Close(); drain with io.Copy(io.Discard, resp.Body) when you stop reading early.",
+      "see": "MODULE.md#failure-catalog",
+      "examples": {
+        "path": "internal/provider/client.go",
+        "bad": "import \"net/http\"\n\nfunc get(c *http.Client, u string) ([]byte, error) {\n\tresp, err := c.Get(u)\n\tif err != nil {\n\t\treturn nil, err\n\t}\n\treturn io.ReadAll(resp.Body)\n}",
+        "good": "import \"net/http\"\n\nfunc get(c *http.Client, u string) ([]byte, error) {\n\tresp, err := c.Get(u)\n\tif err != nil {\n\t\treturn nil, err\n\t}\n\tdefer resp.Body.Close()\n\treturn io.ReadAll(resp.Body)\n}"
+      }
+    },
+    {
+      "id": "provider-mode-url-hardcoded",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|py|go|php|rb)$",
+      "match": "['\"`]https://(?:pay\\.chargily\\.net/(?:test/)?api/v2|api-m\\.(?:sandbox\\.)?paypal\\.com|(?:sandbox-)?api\\.paddle\\.com|connect\\.squareup(?:sandbox)?\\.com)",
+      "unless": "process\\.env|os\\.environ|getenv|import\\.meta\\.env|settings\\.|livemode|SANDBOX|sandbox\\s*[?:]|NODE_ENV|APP_ENV",
+      "message": "Sandbox or live base URL hard-coded while keys come from config: a test key hits live (or the reverse) and fails or charges in the wrong mode.",
+      "fix": "Derive base URL and credentials from one mode setting, and refuse to boot when the key prefix does not match the mode.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/payments/chargily.ts",
+        "bad": "const BASE = 'https://pay.chargily.net/test/api/v2';\nexport const client = new Client(BASE, secretKey);",
+        "good": "const BASE = process.env.CHARGILY_MODE === 'live'\n  ? 'https://pay.chargily.net/api/v2'\n  : 'https://pay.chargily.net/test/api/v2';\nexport const client = new Client(BASE, secretKey);"
+      }
+    },
+    {
+      "id": "github-api-version-unpinned",
+      "severity": "low",
+      "files": "\\.(m?[jt]sx?|py|go|rb|sh)$",
+      "match": "\\b(?:fetch|got|ky|axios(?:\\.(?:get|post|put|patch|delete|request))?|requests\\.(?:get|post|put|patch|delete|request)|httpx\\.(?:get|post|put|patch|delete|request)|(?:client|session|http)\\.(?:get|post|put|patch|delete|request))\\s*\\(\\s*(?:url\\s*=\\s*)?f?['\"\\x60]https://api\\.github\\.com/|\\bcurl\\b[^\\n]{0,200}https://api\\.github\\.com/|\\bhttp\\.(?:Get|Post|NewRequest(?:WithContext)?)\\([^\\n]{0,80}\"https://api\\.github\\.com/",
+      "unless": "X-GitHub-Api-Version|@octokit|Octokit|PyGithub|from github import|githubkit|go-github|\\bgh api\\b",
+      "message": "GitHub REST called without X-GitHub-Api-Version: requests use 2022-11-28, supported only until 2028-03-10; then 410 Gone.",
+      "fix": "Send X-GitHub-Api-Version: 2026-03-10 (or the version you tested) on every request, or use Octokit with the version pinned.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "scripts/sync-issues.ts",
+        "bad": "const r = await fetch('https://api.github.com/repos/o/r/issues', { headers: { Authorization: `Bearer ${t}` } });",
+        "good": "const r = await fetch('https://api.github.com/repos/o/r/issues', {\n  headers: { Authorization: `Bearer ${t}`, 'X-GitHub-Api-Version': '2026-03-10' },\n});"
+      }
+    },
+    {
+      "id": "shopify-api-version-retired",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|py|rb|php|go|toml|ya?ml|json)$",
+      "match": "^(?![ \\t]*(?:\\*|//|#))[^\\n]{0,200}?(?:/admin/api/20(?:1\\d|2[0-5])-(?:01|04|07|10)/|\\bapiVersion\\s*:\\s*ApiVersion\\.(?:January|April|July|October)(?:1\\d|2[0-5])\\b|\\bapi_version\\s*[:=]\\s*['\"]20(?:1\\d|2[0-5])-(?:01|04|07|10)['\"])",
+      "message": "Shopify API version from 2025 or earlier: past the 12-month support window, Shopify silently serves the oldest supported version instead.",
+      "fix": "Pin a supported stable version (2026-04 or newer as of 2026-12), log X-Shopify-API-Version from responses, and schedule the quarterly upgrade.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "app/shopify.server.ts",
+        "bad": "export const shopify = shopifyApp({\n  apiVersion: ApiVersion.October24,\n  scopes: ['read_orders'],\n});",
+        "good": "export const shopify = shopifyApp({\n  apiVersion: ApiVersion.October26,\n  scopes: ['read_orders'],\n});"
+      }
+    }
+  ]
+}

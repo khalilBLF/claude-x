@@ -1,0 +1,182 @@
+{
+  "domain": "bioinformatics",
+  "probes": [
+    {
+      "id": "gz-sequence-file-opened-as-text",
+      "severity": "medium",
+      "files": "\\.(py|ipynb)$",
+      "match": "(?<![\\w.])(?:open|SeqIO\\.parse|SeqIO\\.read|SeqIO\\.index)\\(\\s*f?['\"][^'\"\\n]{1,200}\\.(?:fastq|fq|fasta|fa|fna|faa|vcf|sam|gff3?|gtf|bed)\\.gz['\"](?!\\s*,\\s*(?:mode\\s*=\\s*)?['\"][rwa]b['\"])",
+      "message": "Gzipped sequence/annotation file opened as plain text: reading fails with UnicodeDecodeError, or writing produces an uncompressed file named .gz.",
+      "fix": "Open with gzip.open(path, 'rt') (or pysam.FastxFile / VariantFile, which read gzip and bgzip) and pass the handle to SeqIO; write VCF/BED with bgzip.",
+      "see": "formats-and-coordinates.md",
+      "examples": {
+        "path": "qc/count_reads.py",
+        "bad": "from Bio import SeqIO\nn = sum(1 for _ in SeqIO.parse('sample_R1.fastq.gz', 'fastq'))",
+        "good": "import gzip\nfrom Bio import SeqIO\nwith gzip.open('sample_R1.fastq.gz', 'rt') as fh:\n    n = sum(1 for _ in SeqIO.parse(fh, 'fastq'))"
+      }
+    },
+    {
+      "id": "vcf-pos-written-as-bed-start",
+      "severity": "medium",
+      "files": "\\.(py|ipynb)$",
+      "when": "VariantFile|cyvcf2|\\.vcf",
+      "match": "\\{\\s*\\w+\\.(?:pos|POS)\\s*\\}\\\\t\\{\\s*\\w+\\.(?:pos|POS)\\s*\\+\\s*1\\s*\\}|\\w+\\.(?:pos|POS)\\s*,\\s*\\w+\\.(?:pos|POS)\\s*\\+\\s*1\\b",
+      "message": "VCF POS (1-based) used as a BED start (0-based): every interval is shifted one base right and misses its variant in intersects.",
+      "fix": "Use 0-based half-open: pysam rec.start/rec.stop, cyvcf2 v.start/v.end, or POS-1 to POS-1+len(REF); test with one known SNP.",
+      "see": "formats-and-coordinates.md",
+      "examples": {
+        "path": "scripts/vcf_to_bed.py",
+        "bad": "for rec in pysam.VariantFile('calls.vcf.gz'):\n    out.write(f\"{rec.chrom}\\t{rec.pos}\\t{rec.pos + 1}\\n\")",
+        "good": "for rec in pysam.VariantFile('calls.vcf.gz'):\n    out.write(f\"{rec.chrom}\\t{rec.start}\\t{rec.stop}\\n\")"
+      }
+    },
+    {
+      "id": "pipeline-container-unpinned",
+      "severity": "medium",
+      "files": "(^|/)(nextflow\\.config|Snakefile)$|\\.(nf|smk)$|(^|/)conf/[^/]+\\.config$",
+      "match": "\\bcontainer\\s*:?\\s*=?\\s*['\"](?:docker://)?[\\w./-]{1,200}(?::latest)?['\"]",
+      "message": "Pipeline container is untagged or :latest: reruns pull different tool versions and results stop being reproducible.",
+      "fix": "Pin a versioned BioContainers/Seqera tag and preferably the digest (image:tag@sha256:...); record digests with the results.",
+      "see": "workflows-and-reproducibility.md",
+      "examples": {
+        "path": "modules/local/fastqc/main.nf",
+        "bad": "process FASTQC {\n    container 'biocontainers/fastqc:latest'\n}",
+        "good": "process FASTQC {\n    container 'quay.io/biocontainers/fastqc:0.12.1'\n}"
+      }
+    },
+    {
+      "id": "publishdir-default-symlink",
+      "severity": "medium",
+      "files": "\\.nf$|(^|/)nextflow\\.config$",
+      "match": "^\\s*publishDir\\s+['\"][^'\"\\n]+['\"]\\s*$",
+      "unless": "mode\\s*[:=]\\s*['\"]?(?:copy|copyNoFollow|move|link|rellink)",
+      "message": "publishDir without mode publishes symlinks into work/: cleaning or losing the work dir deletes the published results.",
+      "fix": "Add mode: 'copy' (or set it once via params.publish_dir_mode), or publish through workflow outputs (output block / -output-dir).",
+      "see": "workflows-and-reproducibility.md",
+      "examples": {
+        "path": "main.nf",
+        "bad": "process ALIGN {\n    publishDir \"${params.outdir}/bam\"\n}",
+        "good": "process ALIGN {\n    publishDir \"${params.outdir}/bam\", mode: 'copy'\n}"
+      }
+    },
+    {
+      "id": "nextflow-removed-syntax",
+      "severity": "medium",
+      "files": "\\.nf$|(^|/)nextflow\\.config$",
+      "match": "nextflow\\.enable\\.dsl\\s*=\\s*1\\b|nextflow\\.enable\\.strict\\s*=|^\\s*echo\\s+true\\s*$|(?:^|[.{;]\\s*)echo\\s*=\\s*true\\b",
+      "message": "Nextflow syntax that no longer runs: DSL1, the echo directive (removed in 26.10) or nextflow.enable.strict (deprecated in 26.04).",
+      "fix": "Migrate to DSL2, replace echo with debug, delete nextflow.enable.strict, then run nextflow lint until clean.",
+      "see": "workflows-and-reproducibility.md",
+      "examples": {
+        "path": "main.nf",
+        "bad": "process HELLO {\n    echo true\n    script:\n    \"echo hi\"\n}",
+        "good": "process HELLO {\n    debug true\n    script:\n    \"echo hi\"\n}"
+      }
+    },
+    {
+      "id": "vcf-parsed-by-tab-split",
+      "severity": "low",
+      "files": "\\.(py|ipynb)$",
+      "when": "\\.vcf\\b|#CHROM",
+      "match": "\\.split\\(\\s*['\"]\\\\t['\"]\\s*\\)\\s*\\[\\s*(?:[47]\\s*\\]|:\\s*[5-8]\\s*\\])",
+      "unless": "pysam|cyvcf2|VariantFile|vcfpy|allel\\b",
+      "message": "VCF columns (ALT/INFO) taken from a tab split: multi-allelic ALTs, per-allele INFO arrays, Flag keys and %-encoded values are mishandled.",
+      "fix": "Read with pysam.VariantFile or cyvcf2.VCF (bcftools query for tables); split multiallelics with bcftools norm -m -any first.",
+      "see": "formats-and-coordinates.md",
+      "examples": {
+        "path": "scripts/count_variants.py",
+        "bad": "for line in open('calls.vcf'):\n    if line.startswith('#'):\n        continue\n    chrom, pos, vid, ref, alt = line.split('\\t')[:5]",
+        "good": "import pysam\nfor rec in pysam.VariantFile('calls.vcf.gz'):\n    chrom, pos, ref, alts = rec.chrom, rec.pos, rec.ref, rec.alts"
+      }
+    },
+    {
+      "id": "conda-env-unpinned-package",
+      "severity": "low",
+      "files": "(^|/)envs?/[^/]+\\.ya?ml$|(^|/)environment\\.ya?ml$",
+      "when": "dependencies\\s*:",
+      "match": "^\\s*-\\s+(?!(?:conda-forge|bioconda|defaults|nodefaults|pip)\\s*$)(?:[\\w.-]+::)?[A-Za-z0-9_.-]+\\s*$",
+      "message": "Conda package without a version: each solve installs whatever is newest, so the same pipeline gives different results over time.",
+      "fix": "Pin exact versions (samtools=1.25) with strict channel priority, and export a lock file; better, use a pinned container.",
+      "see": "workflows-and-reproducibility.md",
+      "examples": {
+        "path": "workflow/envs/align.yaml",
+        "bad": "channels:\n  - conda-forge\n  - bioconda\ndependencies:\n  - samtools\n  - bcftools=1.25\n",
+        "good": "channels:\n  - conda-forge\n  - bioconda\ndependencies:\n  - samtools=1.25\n  - bcftools=1.25\n"
+      }
+    },
+    {
+      "id": "entrez-without-email",
+      "severity": "low",
+      "files": "\\.(py|ipynb)$",
+      "match": "\\bEntrez\\.(?:efetch|esearch|esummary|elink|epost|einfo)\\(",
+      "unless": "Entrez\\.email\\s*=",
+      "message": "NCBI E-utilities called without Entrez.email: NCBI asks for a contact address and may block clients that hammer the service anonymously.",
+      "fix": "Set Entrez.email (and Entrez.api_key from the environment for higher rate limits), throttle requests and cache results.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "fetch/genbank.py",
+        "bad": "from Bio import Entrez\nh = Entrez.efetch(db='nucleotide', id=acc, rettype='gb')",
+        "good": "from Bio import Entrez\nEntrez.email = os.environ['NCBI_EMAIL']\nh = Entrez.efetch(db='nucleotide', id=acc, rettype='gb')"
+      }
+    },
+    {
+      "id": "biopython-pairwise2-deprecated",
+      "severity": "low",
+      "files": "\\.(py|ipynb)$",
+      "match": "\\bfrom Bio import (?:[\\w, ]{0,60}\\b)?pairwise2\\b|\\bBio\\.pairwise2\\b",
+      "message": "Bio.pairwise2 is deprecated (BiopythonDeprecationWarning in 1.89) and slated for removal; scripts will break on a future upgrade.",
+      "fix": "Use Bio.Align.PairwiseAligner (set mode, match/mismatch and gap scores explicitly; the default gap score changed in 1.86).",
+      "see": "MODULE.md#defaults",
+      "examples": {
+        "path": "align/pair.py",
+        "bad": "from Bio import pairwise2\naln = pairwise2.align.globalxx(a, b)",
+        "good": "from Bio.Align import PairwiseAligner\naligner = PairwiseAligner(mode='global')\naln = aligner.align(a, b)[0]"
+      }
+    },
+    {
+      "id": "vcf-info-flag-split-crash",
+      "severity": "medium",
+      "files": "\\.(py|ipynb)$",
+      "when": "INFO|[Ii]nfo|\\.vcf\\b",
+      "match": "dict\\(\\s*\\(?\\s*\\w+\\.split\\(\\s*['\"]=['\"]\\s*(?:,\\s*1\\s*)?\\)\\s*for\\s|for\\s+\\w+\\s*,\\s*\\w+\\s+in\\s+\\(\\s*\\w+\\.split\\(\\s*['\"]=['\"]",
+      "message": "INFO parsed as key=value pairs: Flag keys have no '=' (e.g. DB;H2), so dict()/unpacking raises on real VCFs.",
+      "fix": "Use pysam rec.info / cyvcf2 v.INFO.get(); if hand-parsing, split with maxsplit=1 and map a bare key to True.",
+      "see": "formats-and-coordinates.md",
+      "examples": {
+        "path": "scripts/annotate.py",
+        "bad": "info = dict(kv.split('=') for kv in fields[7].split(';'))",
+        "good": "info = {}\nfor kv in fields[7].split(';'):\n    k, _, v = kv.partition('=')\n    info[k] = v if _ else True"
+      }
+    },
+    {
+      "id": "modbase-tags-dropped-on-realign",
+      "severity": "medium",
+      "files": "\\.(nf|smk|sh|wdl|py|config)$|(^|/)Snakefile$",
+      "when": "\\bMM,ML\\b|modkit|modbam|modified[_ -]?bases|\\b5h?mC\\b|methylation",
+      "match": "samtools\\s+(?:fastq|bam2fq)\\b(?![^\\n]{0,200}\\s-T\\s)|\\s-T\\s[^\\n]{0,120}\\|\\s*minimap2\\b(?![^\\n]{0,200}\\s-y\\b)",
+      "message": "Unaligned modBAM converted for realignment without carrying MM/ML tags (samtools fastq -T + minimap2 -y): methylation calls vanish.",
+      "fix": "samtools fastq -T '*' in.bam | minimap2 -y -ax lr:hq ref.mmi - (or dorado aligner); check MM/ML/MN survive with samtools view | head.",
+      "see": "formats-and-coordinates.md",
+      "examples": {
+        "path": "scripts/align_mods.sh",
+        "bad": "# 5mC calls from modkit later\nsamtools fastq calls.bam | minimap2 -ax lr:hq ref.mmi - > aln.sam",
+        "good": "# 5mC calls from modkit later\nsamtools fastq -T '*' calls.bam | minimap2 -y -ax lr:hq ref.mmi - > aln.sam"
+      }
+    },
+    {
+      "id": "indexed-file-compressed-with-gzip",
+      "severity": "medium",
+      "files": "\\.(nf|smk|sh|wdl|py)$|(^|/)Snakefile$",
+      "when": "tabix|bcftools\\s+index|\\.tbi\\b|\\.csi\\b|tabix_index|\\.fetch\\(",
+      "match": "(?<![\\w-])gzip\\s+(?:-[A-Za-z0-9]{1,4}\\s{1,3}){0,3}[\"']?[^\\s|;&\"'>]{1,200}\\.(?:vcf|bed|gff3?|gtf)[\"']?(?=\\s|$|>)|gzip\\.open\\([^)\\n]{0,160}\\.(?:vcf|bed|gff3?|gtf)\\.gz['\"]\\s*,\\s*(?:mode\\s*=\\s*)?['\"]w",
+      "message": "VCF/BED/GFF compressed with plain gzip in a project that indexes them: tabix needs BGZF, so indexing or region queries fail.",
+      "fix": "bgzip (or bcftools view -Oz / pysam.tabix_compress) then tabix -p vcf / bcftools index; never gzip a file you will index.",
+      "see": "formats-and-coordinates.md",
+      "examples": {
+        "path": "scripts/finalize.sh",
+        "bad": "gzip -c calls.vcf > calls.vcf.gz\ntabix -p vcf calls.vcf.gz",
+        "good": "bgzip -c calls.vcf > calls.vcf.gz\ntabix -p vcf calls.vcf.gz"
+      }
+    }
+  ]
+}

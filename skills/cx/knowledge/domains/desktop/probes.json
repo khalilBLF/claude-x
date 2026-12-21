@@ -1,0 +1,179 @@
+{
+  "domain": "desktop",
+  "probes": [
+    {
+      "id": "electron-insecure-webpreferences",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|cjs)$",
+      "when": "BrowserWindow|webPreferences|WebContentsView|BrowserView",
+      "match": "\\bnodeIntegration(InSubFrames|InWorker)?\\s*:\\s*true|\\bcontextIsolation\\s*:\\s*false|\\bsandbox\\s*:\\s*false|\\bwebSecurity\\s*:\\s*false|\\ballowRunningInsecureContent\\s*:\\s*true",
+      "message": "Renderer hardening switched off: any XSS or malicious page in this window gets Node/OS access, turning a web bug into code execution on the user's PC.",
+      "fix": "Keep contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity on; move Node work to main and expose a narrow typed API via contextBridge.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/main/window.ts",
+        "bad": "const win = new BrowserWindow({ webPreferences: { nodeIntegration: true, contextIsolation: false } });",
+        "good": "const win = new BrowserWindow({ webPreferences: { preload, contextIsolation: true, sandbox: true, nodeIntegration: false } });"
+      }
+    },
+    {
+      "id": "electron-exposes-ipcrenderer",
+      "severity": "high",
+      "files": "\\.(m?[jt]s|cjs)$",
+      "match": "exposeInMainWorld\\(\\s*['\"`]\\w+['\"`]\\s*,\\s*(ipcRenderer\\s*\\)|\\{[^}]{0,300}?\\bipcRenderer\\s*[,}]|\\{[^}]{0,300}?:\\s*ipcRenderer\\s*[,}])|\\b(invoke|send|on)\\s*:\\s*\\(\\s*(channel|ch|name|event)\\s*,[^)]{0,80}\\)\\s*=>\\s*ipcRenderer\\.(invoke|send|on)\\(\\s*(channel|ch|name|event)\\b",
+      "message": "Preload exposes ipcRenderer or a pass-through for any channel: page script can call every main-process handler, including privileged ones.",
+      "fix": "Expose one named function per allowed action (saveInvoice: (inv) => ipcRenderer.invoke('invoice:save', inv)); never the raw object or a channel parameter.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/preload.ts",
+        "bad": "contextBridge.exposeInMainWorld('api', {\n  invoke: (channel, ...args) => ipcRenderer.invoke(channel, ...args),\n});",
+        "good": "contextBridge.exposeInMainWorld('api', {\n  saveInvoice: (inv) => ipcRenderer.invoke('invoice:save', inv),\n});"
+      }
+    },
+    {
+      "id": "electron-openexternal-unchecked",
+      "severity": "high",
+      "files": "\\.(m?[jt]s|cjs)$",
+      "match": "\\bshell\\.openExternal\\(\\s*(url|href|link|target|u|\\w+\\.url|\\w+\\.href)\\s*[,)]",
+      "unless": "new URL\\(|\\.protocol\\s*[!=]==?|allow(ed)?(List|Hosts|Origins|Protocols)|ALLOWED_|startsWith\\(\\s*['\"]https:",
+      "message": "shell.openExternal on an unchecked URL: a file:, smb: or custom-scheme link from page content can launch local programs.",
+      "fix": "Parse with new URL(), allow only https:/mailto: (and known hosts if possible), then open; deny everything else.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/main/links.ts",
+        "bad": "win.webContents.setWindowOpenHandler(({ url }) => {\n  shell.openExternal(url);\n  return { action: 'deny' };\n});",
+        "good": "win.webContents.setWindowOpenHandler(({ url }) => {\n  const u = new URL(url);\n  if (u.protocol === 'https:' && ALLOWED_HOSTS.has(u.host)) shell.openExternal(u.href);\n  return { action: 'deny' };\n});"
+      }
+    },
+    {
+      "id": "electron-ipc-no-sender-check",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s|cjs)$",
+      "match": "\\bipcMain\\.(handle|on)\\(\\s*['\"`][\\w:.-]{1,80}['\"`]",
+      "unless": "senderFrame|validateSender|isTrustedSender|event\\.sender\\.getURL|assertSender",
+      "message": "IPC handlers never check which frame sent the message: an embedded iframe or navigated page can call them with the app's privileges.",
+      "fix": "In each handler verify new URL(event.senderFrame.url).origin against your app origin, then validate the arguments with a schema.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "src/main/ipc.ts",
+        "bad": "ipcMain.handle('invoice:save', async (event, raw) => repo.save(raw));",
+        "good": "ipcMain.handle('invoice:save', async (event, raw) => {\n  if (new URL(event.senderFrame.url).origin !== 'app://main') throw new Error('bad sender');\n  return repo.save(InvoiceSchema.parse(raw));\n});"
+      }
+    },
+    {
+      "id": "electron-remote-module",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|cjs)$",
+      "match": "require\\(\\s*['\"]@electron/remote(/main)?['\"]\\s*\\)|from\\s+['\"]@electron/remote(/main)?['\"]|\\benableRemoteModule\\s*:\\s*true",
+      "message": "@electron/remote gives renderers synchronous access to main-process objects: slow, and any renderer compromise reaches the whole main API.",
+      "fix": "Replace each remote call with a narrow ipcRenderer.invoke handler validated in main; remove @electron/remote.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "src/renderer/dialogs.ts",
+        "bad": "import { dialog } from '@electron/remote';\nconst r = await dialog.showOpenDialog({});",
+        "good": "const r = await window.api.pickInvoiceFile();"
+      }
+    },
+    {
+      "id": "write-into-install-dir",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s|cjs)$",
+      "match": "\\b(writeFile|writeFileSync|appendFile|appendFileSync|mkdir|mkdirSync|createWriteStream|rm|rmSync)\\(\\s*path\\.(join|resolve)\\(\\s*(__dirname|process\\.resourcesPath|app\\.getAppPath\\(\\))",
+      "message": "Writing next to the app code: fails in Program Files and read-only app bundles, breaks signatures and ASAR integrity, and is wiped on update.",
+      "fix": "Write user data under app.getPath('userData') (logs: app.getPath('logs'), temp: app.getPath('temp')).",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/main/settings.ts",
+        "bad": "fs.writeFileSync(path.join(__dirname, 'settings.json'), JSON.stringify(s));",
+        "good": "fs.writeFileSync(path.join(app.getPath('userData'), 'settings.json'), JSON.stringify(s));"
+      }
+    },
+    {
+      "id": "electron-loadurl-file-scheme",
+      "severity": "low",
+      "files": "\\.(m?[jt]s|cjs)$",
+      "match": "\\.loadURL\\(\\s*[`'\"]file://",
+      "message": "App loaded over file://: file origins share privileges with the whole disk and CSP/navigation checks are weaker.",
+      "fix": "Serve the bundle through a custom protocol registered with protocol.handle (app://) and a strict CSP.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/main/window.ts",
+        "bad": "win.loadURL(`file://${path.join(__dirname, 'index.html')}`);",
+        "good": "win.loadURL('app://main/index.html');"
+      }
+    },
+    {
+      "id": "tauri-capability-all-windows",
+      "severity": "high",
+      "files": "(^|/)src-tauri/capabilities/[^/]+\\.json$",
+      "when": "\"(fs|shell|process|http):",
+      "match": "\"windows\"\\s*:\\s*\\[\\s*\"\\*\"\\s*\\]",
+      "message": "Capability with fs/shell/process/http permissions granted to every window: any future or remote-content window inherits disk and process access.",
+      "fix": "List explicit window labels (\"windows\": [\"main\"]) and give other windows separate, smaller capabilities.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src-tauri/capabilities/default.json",
+        "bad": "{ \"identifier\": \"default\", \"windows\": [\"*\"], \"permissions\": [\"core:default\", \"fs:allow-read-text-file\"] }",
+        "good": "{ \"identifier\": \"main-window\", \"windows\": [\"main\"], \"permissions\": [\"core:default\", \"fs:allow-read-text-file\"] }"
+      }
+    },
+    {
+      "id": "tauri-fs-scope-everything",
+      "severity": "high",
+      "files": "(^|/)src-tauri/capabilities/[^/]+\\.json$|(^|/)tauri\\.conf\\.json$",
+      "match": "\"path\"\\s*:\\s*\"(\\$HOME/?|/)?\\*\\*(/\\*)?\"|\"identifier\"\\s*:\\s*\"fs:[\\w-]+\"\\s*,\\s*\"allow\"\\s*:\\s*\\[[^\\]]{0,300}?\"(\\$HOME/?|/)?\\*\\*(/\\*)?\"|\"assetProtocol\"\\s*:\\s*\\{[^}]{0,200}?\"allow\"\\s*:\\s*\\[[^\\]]{0,300}?\"(\\$HOME/?|/)?\\*\\*(/\\*)?\"",
+      "message": "Tauri fs or asset-protocol scope allows every path: any script in the webview (one XSS) can read or write all user files.",
+      "fix": "Scope to app dirs ($APPDATA/**, $APPCACHE/**) or paths the user picked via the dialog plugin; never \"**\" or $HOME/** for fs or assetProtocol.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "src-tauri/capabilities/main.json",
+        "bad": "{ \"windows\": [\"main\"], \"permissions\": [{ \"identifier\": \"fs:allow-read-text-file\", \"allow\": [{ \"path\": \"**\" }] }] }",
+        "good": "{ \"windows\": [\"main\"], \"permissions\": [{ \"identifier\": \"fs:allow-read-text-file\", \"allow\": [{ \"path\": \"$APPDATA/**\" }] }] }"
+      }
+    },
+    {
+      "id": "tauri-csp-disabled",
+      "severity": "medium",
+      "files": "(^|/)tauri\\.conf\\.json$",
+      "match": "\"csp\"\\s*:\\s*null",
+      "message": "Tauri CSP disabled: injected script runs freely and can call every command the window's capabilities allow.",
+      "fix": "Set a strict CSP in app.security.csp (default-src 'self'; connect-src to your API hosts) and fix the violations it reports.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "src-tauri/tauri.conf.json",
+        "bad": "{ \"app\": { \"security\": { \"csp\": null } } }",
+        "good": "{ \"app\": { \"security\": { \"csp\": \"default-src 'self'; connect-src 'self' https://api.example.com\" } } }"
+      }
+    },
+    {
+      "id": "electron-ipc-sendsync",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|cjs)$",
+      "match": "\\bipcRenderer\\.sendSync\\(",
+      "message": "ipcRenderer.sendSync blocks the renderer until main answers; any slow handler freezes the window and can deadlock with main.",
+      "fix": "Expose an async API in preload that uses ipcRenderer.invoke and await it; keep main handlers fast and move heavy work to a utilityProcess.",
+      "see": "os-integration-and-architecture.md",
+      "examples": {
+        "path": "src/preload.ts",
+        "bad": "contextBridge.exposeInMainWorld('api', {\n  getSettings: () => ipcRenderer.sendSync('settings:get'),\n});",
+        "good": "contextBridge.exposeInMainWorld('api', {\n  getSettings: () => ipcRenderer.invoke('settings:get'),\n});"
+      }
+    },
+    {
+      "id": "electron-no-sandbox-switch",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|cjs|json|desktop|sh)$",
+      "when": "electron",
+      "match": "appendSwitch\\(\\s*['\"`]no-sandbox['\"`]|(^|[\\s\"'])--no-sandbox\\b",
+      "unless": "puppeteer|playwright|chromium\\.launch|xvfb-run",
+      "message": "Electron started with --no-sandbox: every renderer runs without the Chromium sandbox, so one renderer exploit owns the user's machine.",
+      "fix": "Remove the switch; on Linux fix the real cause (AppArmor user-namespace profile or chrome-sandbox owned by root with mode 4755).",
+      "see": "os-integration-and-architecture.md",
+      "examples": {
+        "path": "src/main.ts",
+        "bad": "import { app } from 'electron';\napp.commandLine.appendSwitch('no-sandbox');\napp.whenReady().then(createWindow);",
+        "good": "import { app } from 'electron';\napp.enableSandbox();\napp.whenReady().then(createWindow);"
+      }
+    }
+  ]
+}

@@ -1,0 +1,174 @@
+{
+  "domain": "search-retrieval",
+  "probes": [
+    {
+      "id": "search-like-interpolated",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|py|php|rb|go)$",
+      "match": "\\b(I?LIKE)\\s*'%?(\\$\\{|\\{[a-z_]|'\\s*\\+|\"\\s*\\+|\"\\s*\\.)",
+      "flags": "i",
+      "message": "Search text is interpolated into SQL (LIKE '%${q}%'): SQL injection from the search box, plus an unindexed full scan.",
+      "fix": "Bind it: WHERE name_key ILIKE '%' || $1 || '%' (escape % and _ in $1) with a pg_trgm GIN index, or use websearch_to_tsquery($1).",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "src/search/products.ts",
+        "bad": "const rows = await db.query(`SELECT id FROM products WHERE name ILIKE '%${q}%' LIMIT 20`);",
+        "good": "const rows = await db.query(\"SELECT id FROM products WHERE name_key ILIKE '%' || $1 || '%' LIMIT 20\", [escapeLike(q)]);"
+      }
+    },
+    {
+      "id": "to-tsquery-user-input",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|py|php|rb|go|sql)$",
+      "match": "(?<![a-z_])to_tsquery\\(\\s*('[a-z_]+'\\s*,\\s*)?(\\$\\d|%s|\\?|:[a-z_]+|\\$\\{)",
+      "flags": "i",
+      "unless": "buildPrefixQuery|build_prefix_query|sanitizeTsquery|sanitize_tsquery|pg-tsquery|syntax error in tsquery",
+      "message": "User text goes straight into to_tsquery(): any stray &, ( or : raises a syntax error and the search box returns 500.",
+      "fix": "Use websearch_to_tsquery(config, $1) (never raises) or plainto_tsquery; build to_tsquery input only from tokens you sanitized yourself.",
+      "see": "postgres-search.md",
+      "examples": {
+        "path": "src/search/repo.ts",
+        "bad": "await db.query(\"SELECT id FROM docs WHERE tsv @@ to_tsquery('french', $1)\", [q]);",
+        "good": "await db.query(\"SELECT id FROM docs WHERE tsv @@ websearch_to_tsquery('french', $1)\", [q]);"
+      }
+    },
+    {
+      "id": "tsvector-no-config",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|py|php|rb|go|sql)$",
+      "match": "(?<![a-z_])to_tsvector\\(\\s*(coalesce\\(\\s*)?\"?[a-z_][\\w.]*\"?\\s*(,\\s*''\\s*\\))?\\s*\\)",
+      "flags": "i",
+      "message": "to_tsvector(col) without a config uses the server default: not IMMUTABLE, so it cannot back an index and results change between environments.",
+      "fix": "Name the config every time: to_tsvector('simple'|'french'|'arabic', col), stored in a generated tsvector column with a GIN index.",
+      "see": "postgres-search.md",
+      "examples": {
+        "path": "db/migrations/0042_search.sql",
+        "bad": "CREATE INDEX docs_fts ON docs USING gin (to_tsvector(body));",
+        "good": "CREATE INDEX docs_fts ON docs USING gin (to_tsvector('french', body));"
+      }
+    },
+    {
+      "id": "trgm-similarity-function-filter",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|py|php|rb|go|sql)$",
+      "match": "\\bWHERE\\b[^;]{0,200}?\\b(word_|strict_word_)?similarity\\([^()]{0,120}\\)\\s*>=?\\s*0?\\.\\d",
+      "flags": "i",
+      "message": "Filtering with similarity(a,b) > x cannot use a trigram index: every search scans and scores the whole table.",
+      "fix": "Filter with the indexable operator (name_key % $1, or $1 <% name_key), set the threshold with SET LOCAL pg_trgm.similarity_threshold, order by <-> on GiST.",
+      "see": "postgres-search.md",
+      "examples": {
+        "path": "src/search/names.py",
+        "bad": "cur.execute(\"SELECT id FROM customers WHERE similarity(name_key, %s) > 0.4 LIMIT 10\", (q,))",
+        "good": "cur.execute(\"SELECT id FROM customers WHERE name_key % %s ORDER BY name_key <-> %s LIMIT 10\", (q, q))"
+      }
+    },
+    {
+      "id": "search-highlight-raw-html",
+      "severity": "high",
+      "files": "\\.(jsx|tsx|vue|svelte|html?|m?[jt]s)$",
+      "match": "(dangerouslySetInnerHTML=\\{\\{\\s*__html:\\s*[\\w.?'\"\\[\\]]*(_formatted|highlight|_highlightResult|headline|snippet)|v-html=\"[\\w.?'\\[\\]]*(_formatted|highlight|headline|snippet)|\\{@html\\s+[\\w.?'\\[\\]]*(_formatted|highlight|headline|snippet)|\\.innerHTML\\s*=\\s*[\\w.?'\\[\\]]*(_formatted|highlight|headline|snippet))",
+      "flags": "i",
+      "unless": "DOMPurify|sanitize|escapeHtml|xss\\(|hljs\\.|highlight\\.js|Prism\\.highlight|shiki|@elastic/(?:react-)?search-ui|app-search|AppSearch",
+      "message": "Search highlight HTML is injected raw: highlighted fields carry the document's own markup, so stored text becomes XSS in every result list.",
+      "fix": "Escape the source text first and add your own <mark> tags, or run the highlight through DOMPurify allowing only <mark>/<em>.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/components/Hit.tsx",
+        "bad": "return <p dangerouslySetInnerHTML={{ __html: hit._formatted.description }} />;",
+        "good": "return <p dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(hit._formatted.description, { ALLOWED_TAGS: ['mark'] }) }} />;"
+      }
+    },
+    {
+      "id": "search-admin-key-in-client",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|vue|svelte)$|(^|/)\\.env[\\w.-]*$",
+      "match": "\\b(NEXT_PUBLIC|VITE|EXPO_PUBLIC|REACT_APP|NUXT_PUBLIC|PUBLIC)_\\w*?(MEILI\\w*|TYPESENSE|ALGOLIA|ELASTIC\\w*|OPENSEARCH|SEARCH)_(MASTER|ADMIN|WRITE|PRIVATE)(_API)?_KEY\\b",
+      "flags": "i",
+      "tests": true,
+      "message": "A search master/admin key is exposed to the browser bundle: anyone can dump, change or delete the whole index.",
+      "fix": "Keep admin keys server-side; ship a search-only, index-scoped key or a tenant token / scoped key with an embedded tenant filter and expiry.",
+      "see": "engines.md",
+      "examples": {
+        "path": "src/lib/search.ts",
+        "bad": "const client = new MeiliSearch({ host, apiKey: process.env.NEXT_PUBLIC_MEILI_MASTER_KEY });",
+        "good": "const client = new MeiliSearch({ host, apiKey: tenantToken });"
+      }
+    },
+    {
+      "id": "rrf-shallow-window",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s|py|json|rb|go|java|kt)$",
+      "match": "[\"']?\\brrf[\"']?\\s*:\\s*\\{\\s*[\"']?retrievers[\"']?",
+      "unless": "rank_window_size",
+      "message": "Elasticsearch rrf retriever without rank_window_size fuses only each list's top 10 (default), so hybrid recall barely beats one retriever.",
+      "fix": "Set rank_window_size to 50-200 (and >= size), give child knn retrievers k/num_candidates at least as large, then measure recall@50.",
+      "see": "engines.md",
+      "examples": {
+        "path": "src/search/es-query.ts",
+        "bad": "const body = { retriever: { rrf: { retrievers: [textRetriever, knnRetriever] } }, size: 20 };",
+        "good": "const body = { retriever: { rrf: { retrievers: [textRetriever, knnRetriever], rank_window_size: 100 } }, size: 20 };"
+      }
+    },
+    {
+      "id": "autocomplete-no-debounce",
+      "severity": "low",
+      "files": "\\.(jsx|tsx|vue|svelte)$",
+      "match": "(onChange|onInput)=\\{\\s*\\(?\\s*\\w*\\s*\\)?\\s*=>\\s*\\{?\\s*(await\\s+)?(fetch\\(|axios\\.get\\(|search\\(|\\w+\\.search\\()",
+      "unless": "debounce|throttle|useDeferredValue|useDebounce|setTimeout|AbortController",
+      "message": "Search fires on every keystroke with no debounce or cancellation: load multiplies and late responses show results for an older prefix.",
+      "fix": "Debounce 150-250 ms and abort the previous request (AbortController), or use useDeferredValue; drop responses for stale queries.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/components/SearchBox.tsx",
+        "bad": "<input value={q} onChange={(e) => search(e.target.value)} />",
+        "good": "const run = useMemo(() => debounce((v) => search(v), 200), []);\n<input value={q} onChange={(e) => run(e.target.value)} />"
+      }
+    },
+    {
+      "id": "engine-filter-string-interpolated",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|py|rb|php|go)$",
+      "when": "meilisearch|typesense|meili",
+      "match": "[\"']?\\b(?:filter|filter_by)[\"']?\\s*[:=]\\s*(?:`(?!_geo)[^`\\n]{0,200}\\$\\{|f[\"'](?!_geo)[^\"'\\n]{0,200}\\{|[\"'](?!_geo)[^\"'\\n]{0,200}[\"']\\s*(?:\\+|\\.)\\s*\\$?\\w)",
+      "message": "Values are interpolated into a Meilisearch filter / Typesense filter_by string: a crafted value can add OR clauses and read other tenants' data.",
+      "fix": "Escape/quote each value (or allowlist enum values), build filters from structured parts, and enforce the tenant with a scoped/tenant token, not the client filter.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "src/search.ts",
+        "bad": "import { MeiliSearch } from 'meilisearch';\nconst res = await index.search(q, { filter: `tenant_id = ${tenant} AND brand = ${req.query.brand}` });\n",
+        "good": "import { MeiliSearch } from 'meilisearch';\nconst brand = JSON.stringify(String(req.query.brand));\nconst res = await tenantIndex.search(q, { filter: [[\"brand = \" + brand]] });\n"
+      }
+    },
+    {
+      "id": "es-query-string-user-input",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|py|rb|php|go|java|kt)$",
+      "when": "elasticsearch|opensearch|@elastic|_search",
+      "match": "[\"']?query_string[\"']?\\s*:\\s*\\{\\s*[\"']?query[\"']?\\s*:\\s*(?:req\\.|request\\.|params\\.|ctx\\.|q\\b|query\\b|term\\b|search\\w*\\b|\\$\\{|f[\"'])",
+      "message": "User text goes into query_string: Lucene syntax (field:, wildcards, regex, stray quotes) lets users query any field, run costly queries or cause 400s.",
+      "fix": "Use multi_match or simple_query_string for user input, with explicit fields; keep query_string for trusted, admin-built queries.",
+      "see": "engines.md",
+      "examples": {
+        "path": "api/search.js",
+        "bad": "const { Client } = require('@elastic/elasticsearch');\nconst r = await es.search({ index: 'products', query: { query_string: { query: req.query.q } } });\n",
+        "good": "const { Client } = require('@elastic/elasticsearch');\nconst r = await es.search({ index: 'products', query: { multi_match: { query: req.query.q, fields: ['name^3', 'description'] } } });\n"
+      }
+    },
+    {
+      "id": "offset-page-sort-without-tiebreaker",
+      "severity": "low",
+      "files": "\\.(m?[jt]sx?|py|rb|php|go|sql)$",
+      "when": "search|catalog|product|listing",
+      "match": "\\bORDER BY\\s+(?![\\w.]*\\bid\\b)[A-Za-z_][\\w.]*(?:\\s+(?:ASC|DESC))?(?:\\s+NULLS\\s+(?:FIRST|LAST))?\\s+LIMIT\\s+[$:%?\\w]+\\s+OFFSET\\b",
+      "flags": "i",
+      "message": "Paginated search sorted by one non-unique column: rows with equal values swap between pages, so users see duplicates and miss items.",
+      "fix": "Add a unique tie-breaker (ORDER BY price, id) and prefer keyset pagination (WHERE (price, id) > ($1, $2)) beyond the first pages.",
+      "see": "facets-autocomplete-zero-results.md",
+      "examples": {
+        "path": "db/product_search.sql",
+        "bad": "SELECT id, name, price FROM products WHERE tsv @@ websearch_to_tsquery('simple', $1) ORDER BY price ASC LIMIT $2 OFFSET $3;\n",
+        "good": "SELECT id, name, price FROM products WHERE tsv @@ websearch_to_tsquery('simple', $1) ORDER BY price ASC, id ASC LIMIT $2 OFFSET $3;\n"
+      }
+    }
+  ]
+}

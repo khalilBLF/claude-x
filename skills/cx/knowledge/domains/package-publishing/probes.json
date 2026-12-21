@@ -1,0 +1,185 @@
+{
+  "domain": "package-publishing",
+  "probes": [
+    {
+      "id": "npm-publish-long-lived-token",
+      "severity": "medium",
+      "files": "(^|/)\\.github/workflows/[^/]+\\.ya?ml$|(^|/)\\.gitlab-ci\\.yml$",
+      "when": "npm (stage )?publish|pnpm (-r |--recursive |-w )?publish|changeset publish|yarn npm publish|lerna publish",
+      "match": "(NODE_AUTH_TOKEN|NPM_TOKEN)\\s*:\\s*\\$\\{\\{\\s*secrets\\.(?!GITHUB_TOKEN\\b)",
+      "message": "Release workflow publishes to npm with a long-lived token secret: a leaked or harvested token lets anyone publish as you (the 2025 npm worms did this).",
+      "fix": "Configure an npm trusted publisher, give the publish job id-token: write, drop NODE_AUTH_TOKEN, then set the package to disallow tokens.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": ".github/workflows/release.yml",
+        "bad": "jobs:\n  publish:\n    steps:\n      - run: npm publish\n        env:\n          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}\n",
+        "good": "jobs:\n  publish:\n    permissions: { id-token: write, contents: read }\n    steps:\n      - run: npm stage publish\n"
+      }
+    },
+    {
+      "id": "pypi-publish-api-token",
+      "severity": "medium",
+      "files": "(^|/)\\.github/workflows/[^/]+\\.ya?ml$|(^|/)\\.gitlab-ci\\.yml$",
+      "match": "^\\s*password\\s*:\\s*\\$\\{\\{\\s*secrets\\.\\w*(PYPI|PYPI_API|TEST_PYPI)\\w*|TWINE_PASSWORD\\s*:\\s*\\$\\{\\{\\s*secrets\\.",
+      "message": "PyPI upload uses a stored API token: it never expires on its own and is a standing credential for every project it covers.",
+      "fix": "Add a PyPI trusted publisher, use pypa/gh-action-pypi-publish with id-token: write and no password, then delete and revoke the token.",
+      "see": "release-pipelines.md",
+      "examples": {
+        "path": ".github/workflows/publish.yml",
+        "bad": "      - uses: pypa/gh-action-pypi-publish@release/v1\n        with:\n          password: ${{ secrets.PYPI_API_TOKEN }}\n",
+        "good": "    environment: pypi\n    permissions: { id-token: write }\n    steps:\n      - uses: pypa/gh-action-pypi-publish@release/v1\n"
+      }
+    },
+    {
+      "id": "oidc-publish-without-id-token",
+      "severity": "medium",
+      "files": "(^|/)\\.github/workflows/[^/]+\\.ya?ml$",
+      "match": "uses:\\s*(pypa/gh-action-pypi-publish|rust-lang/crates-io-auth-action|NuGet/login|rubygems/release-gem)@|npm (stage )?publish[^\\n]{0,80}--provenance",
+      "unless": "id-token\\s*:\\s*write|secrets\\.",
+      "message": "Trusted-publishing step without id-token: write: the OIDC token request fails at release time (or provenance is silently skipped).",
+      "fix": "Add permissions: { id-token: write, contents: read } to the publish job only (and to the caller when using a reusable workflow).",
+      "see": "release-pipelines.md",
+      "examples": {
+        "path": ".github/workflows/release.yml",
+        "bad": "permissions:\n  contents: read\njobs:\n  publish:\n    steps:\n      - uses: rust-lang/crates-io-auth-action@v1\n        id: auth\n",
+        "good": "permissions: {}\njobs:\n  publish:\n    permissions: { id-token: write, contents: read }\n    steps:\n      - uses: rust-lang/crates-io-auth-action@v1\n        id: auth\n"
+      }
+    },
+    {
+      "id": "exports-types-not-first",
+      "severity": "medium",
+      "files": "(^|/)package\\.json$",
+      "match": "\\\"(import|require|default|node|browser)\\\"\\s*:\\s*\\\"[^\\\"]{1,200}\\\"\\s*,\\s*\\\"types\\\"\\s*:",
+      "message": "\"types\" comes after another condition in exports: conditions match in order, so TypeScript resolves the JS file and consumers get no types.",
+      "fix": "Put \"types\" first in every exports branch and \"default\" last; check the packed tarball with attw --pack.",
+      "see": "exports-and-types.md",
+      "examples": {
+        "path": "package.json",
+        "bad": "{ \"exports\": { \".\": { \"import\": \"./dist/index.js\", \"types\": \"./dist/index.d.ts\" } } }",
+        "good": "{ \"exports\": { \".\": { \"types\": \"./dist/index.d.ts\", \"import\": \"./dist/index.js\" } } }"
+      }
+    },
+    {
+      "id": "cjs-entry-js-under-type-module",
+      "severity": "medium",
+      "files": "(^|/)package\\.json$",
+      "when": "\\\"type\\\"\\s*:\\s*\\\"module\\\"",
+      "match": "\\\"require\\\"\\s*:\\s*\\\"\\./[^\\\"]{0,200}\\.js\\\"",
+      "unless": "\\\"tshy\\\"\\s*:|commonjs/package\\.json",
+      "message": "The require branch points at a .js file in a \"type\": \"module\" package: Node parses it as ESM, so a CJS build fails with 'exports is not defined'.",
+      "fix": "Emit the CommonJS build as .cjs (types as .d.cts), or add dist/cjs/package.json {\"type\":\"commonjs\"}, or ship ESM-only.",
+      "see": "exports-and-types.md",
+      "examples": {
+        "path": "packages/core/package.json",
+        "bad": "{ \"type\": \"module\", \"exports\": { \".\": { \"import\": \"./dist/index.js\", \"require\": \"./dist/index.js\" } } }",
+        "good": "{ \"type\": \"module\", \"exports\": { \".\": { \"import\": \"./dist/index.js\", \"require\": \"./dist/index.cjs\" } } }"
+      }
+    },
+    {
+      "id": "published-entry-points-to-ts",
+      "severity": "medium",
+      "files": "(^|/)package\\.json$",
+      "match": "\\\"(main|module)\\\"\\s*:\\s*\\\"\\.?/?src/[^\\\"]{0,200}\\.(ts|tsx|mts|cts)\\\"",
+      "unless": "\\\"private\\\"\\s*:\\s*true|\\\"publishConfig\\\"\\s*:\\s*\\{[^}]{0,400}\\\"main\\\"",
+      "message": "A publishable package's main points at TypeScript source: Node and most consumers cannot run .ts from node_modules, so imports crash.",
+      "fix": "Point main/exports at the built .js (and types at .d.ts), or mark the workspace package \"private\": true if it is internal only.",
+      "see": "exports-and-types.md",
+      "examples": {
+        "path": "package.json",
+        "bad": "{ \"name\": \"@acme/utils\", \"version\": \"1.0.0\", \"files\": [\"dist\"], \"main\": \"src/index.ts\" }",
+        "good": "{ \"name\": \"@acme/utils\", \"version\": \"1.0.0\", \"files\": [\"dist\"], \"main\": \"./dist/index.js\", \"types\": \"./dist/index.d.ts\" }"
+      },
+      "when": "\"(files|publishConfig)\"\\s*:"
+    },
+    {
+      "id": "library-without-files-allowlist",
+      "severity": "low",
+      "files": "(^|/)package\\.json$",
+      "when": "\\\"publishConfig\\\"|\\\"prepublishOnly\\\"|\\\"prepack\\\"",
+      "match": "^\\s*\\\"name\\\"\\s*:",
+      "unless": "\\\"files\\\"\\s*:|\\\"private\\\"\\s*:\\s*true|\\\"publishConfig\\\"\\s*:\\s*\\{[\\s\\S]{0,300}?\\\"(directory|exports)\\\"\\s*:",
+      "message": "Publishable package with no \"files\" allowlist: npm ships everything not ignored, including tests, fixtures and stray .env or key files.",
+      "fix": "Add \"files\": [\"dist\"] (plus README/LICENSE are automatic) and review npm pack --dry-run in CI.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "package.json",
+        "bad": "{\n  \"name\": \"@acme/sdk\",\n  \"version\": \"2.1.0\",\n  \"publishConfig\": { \"access\": \"public\" }\n}",
+        "good": "{\n  \"name\": \"@acme/sdk\",\n  \"version\": \"2.1.0\",\n  \"files\": [\"dist\"],\n  \"publishConfig\": { \"access\": \"public\" }\n}"
+      }
+    },
+    {
+      "id": "peer-dependency-exact-pin",
+      "severity": "medium",
+      "files": "(^|/)package\\.json$",
+      "match": "\\\"peerDependencies\\\"\\s*:\\s*\\{[^}]{0,600}\\\"[^\\\"]+\\\"\\s*:\\s*\\\"=?\\d+\\.\\d+\\.\\d+\\\"",
+      "message": "Peer dependency pinned to one exact version: every consumer on any other patch gets ERESOLVE or a duplicate copy of the framework.",
+      "fix": "Use a range that matches what you test, e.g. \"react\": \"^18.2.0 || ^19.0.0\", and test the lowest and highest in CI.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "package.json",
+        "bad": "{ \"peerDependencies\": { \"react\": \"18.2.0\" } }",
+        "good": "{ \"peerDependencies\": { \"react\": \"^18.2.0 || ^19.0.0\" } }"
+      },
+      "unless": "\\\"private\\\"\\s*:\\s*true"
+    },
+    {
+      "id": "setup-py-upload",
+      "severity": "medium",
+      "files": "(^|/)\\.github/workflows/[^/]+\\.ya?ml$|(^|/)\\.gitlab-ci\\.yml$|(^|/)Makefile$|\\.(sh|toml|cfg)$|(^|/)noxfile\\.py$|(^|/)tasks\\.py$",
+      "match": "setup\\.py\\b[^\\n]{0,60}\\s(upload|register)\\b",
+      "message": "setup.py upload/register is removed tooling: it fails on current setuptools and used to send credentials with weak checks.",
+      "fix": "Build with python -m build (or uv build) and upload via pypa/gh-action-pypi-publish with trusted publishing (or twine/uv publish).",
+      "see": "release-pipelines.md",
+      "examples": {
+        "path": "Makefile",
+        "bad": "release:\n\tpython setup.py sdist upload\n",
+        "good": "release:\n\tpython -m build && twine check dist/*\n"
+      }
+    },
+    {
+      "id": "cargo-publish-allow-dirty",
+      "severity": "low",
+      "files": "(^|/)\\.github/workflows/[^/]+\\.ya?ml$|(^|/)\\.gitlab-ci\\.yml$|(^|/)Makefile$|\\.(sh|toml)$|(^|/)justfile$",
+      "match": "cargo\\s+publish\\b[^\\n]{0,120}--allow-dirty",
+      "message": "cargo publish --allow-dirty ships uncommitted files: the crate on crates.io no longer matches any commit, and the release is not reproducible.",
+      "fix": "Publish from a clean tagged checkout; fail CI if git status --porcelain is non-empty; fix generated files in the build instead.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": ".github/workflows/release.yml",
+        "bad": "      - run: cargo publish --allow-dirty\n",
+        "good": "      - run: test -z \"$(git status --porcelain)\" && cargo publish\n"
+      }
+    },
+    {
+      "id": "publish-on-pull-request-target",
+      "severity": "high",
+      "files": "(^|/)\\.github/workflows/[^/]+\\.ya?ml$",
+      "when": "(^|\\n)on:[\\s\\S]{0,300}?\\bpull_request_target\\b",
+      "match": "\\b(npm[ \\t]+(stage[ \\t]+)?publish|pnpm[ \\t]+(-r[ \\t]+)?publish|yarn[ \\t]+npm[ \\t]+publish|changeset[ \\t]+publish|cargo[ \\t]+publish|twine[ \\t]+upload|uv[ \\t]+publish|gem[ \\t]+push|dotnet[ \\t]+nuget[ \\t]+push)\\b|uses:[ \\t]*pypa/gh-action-pypi-publish@",
+      "message": "Publish step in a pull_request_target workflow: fork PRs run with the repo secrets/OIDC identity next to a release, the classic release-hijack path.",
+      "fix": "Publish only from tags/releases or workflow_dispatch on the default branch, in a separate job with a protected environment; never mix pull_request_target with publish credentials.",
+      "see": "release-pipelines.md",
+      "examples": {
+        "path": ".github/workflows/release.yml",
+        "bad": "on:\n  pull_request_target:\n    types: [closed]\njobs:\n  release:\n    permissions: { id-token: write }\n    steps:\n      - run: npm publish",
+        "good": "on:\n  push:\n    tags: ['v*']\njobs:\n  release:\n    environment: npm\n    permissions: { id-token: write }\n    steps:\n      - run: npm stage publish"
+      }
+    },
+    {
+      "id": "published-package-install-script",
+      "severity": "low",
+      "files": "^(?!(.*/)?(test|tests|fixtures?|__fixtures__|playground|examples?)/)(.*/)?package\\.json$",
+      "when": "\\\"(files|exports|bin|publishConfig)\\\"\\s*:",
+      "unless": "\\\"private\\\"\\s*:\\s*true",
+      "match": "\\\"(preinstall|install|postinstall)\\\"\\s*:\\s*\\\"(?![^\\\"]{0,200}\\b(husky|patch-package|simple-git-hooks|lefthook|is-ci|opencollective|echo)\\b)[^\\\"]{1,200}\\\"",
+      "message": "Published package relies on an install script: npm 12 and pnpm 10+ skip dependency lifecycle scripts by default, so it never runs for users.",
+      "fix": "Ship prebuilt binaries as per-platform optionalDependencies with a JS launcher, or do the work lazily at first run; if unavoidable, document `npm approve-scripts` for consumers.",
+      "see": "exports-and-types.md",
+      "examples": {
+        "path": "package.json",
+        "bad": "{\n  \"name\": \"fast-thing\",\n  \"version\": \"2.0.0\",\n  \"files\": [\"dist\"],\n  \"scripts\": { \"postinstall\": \"node scripts/download-binary.js\" }\n}",
+        "good": "{\n  \"name\": \"fast-thing\",\n  \"version\": \"2.0.0\",\n  \"files\": [\"dist\"],\n  \"optionalDependencies\": { \"@fast-thing/linux-x64\": \"2.0.0\" }\n}"
+      }
+    }
+  ]
+}

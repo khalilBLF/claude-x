@@ -1,0 +1,168 @@
+{
+  "domain": "api-design",
+  "probes": [
+    {
+      "id": "cors-any-origin-with-credentials",
+      "severity": "high",
+      "files": "\\.(m?[jt]s|py)$",
+      "match": "origin\\s*:\\s*(['\"]\\*['\"]|true)[^}]{0,300}credentials\\s*:\\s*true|credentials\\s*:\\s*true[^}]{0,300}origin\\s*:\\s*(['\"]\\*['\"]|true)|allow_origins\\s*=\\s*\\[\\s*['\"]\\*['\"]\\s*\\][^)]{0,300}allow_credentials\\s*=\\s*True|allow_credentials\\s*=\\s*True[^)]{0,300}allow_origins\\s*=\\s*\\[\\s*['\"]\\*['\"]\\s*\\]|Access-Control-Allow-Origin['\"]\\s*,\\s*(?:req|request)\\.(?:headers\\.origin|headers\\[\\s*['\"]origin['\"]\\s*\\]|get\\(\\s*['\"]origin['\"]\\s*\\)|header\\(\\s*['\"]origin['\"]\\s*\\))(?=[\\s\\S]{0,400}Allow-Credentials['\"]\\s*,\\s*['\"]?true)",
+      "message": "CORS allows any origin (*, true, or the echoed Origin header) with credentials: any site the user visits can call the API with their cookies.",
+      "fix": "Allowlist exact origins (array or function checking a Set) when credentials are on; keep '*' only for public, cookie-less endpoints.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/app.ts",
+        "bad": "app.use(cors({ origin: true, credentials: true }));",
+        "good": "app.use(cors({ origin: ['https://app.example.dz'], credentials: true }));"
+      }
+    },
+    {
+      "id": "error-with-200-status",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s)$",
+      "match": "\\bres\\.(status\\(\\s*200\\s*\\)\\.)?(json|send)\\(\\s*\\{\\s*(success|ok)\\s*:\\s*false",
+      "message": "Error returned with HTTP 200: retries, caches, monitors and generated clients all treat it as success and hide the failure.",
+      "fix": "Return the right 4xx/5xx with an application/problem+json body that has a stable type or code.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/routes/orders.ts",
+        "bad": "if (!order) return res.json({ success: false, message: 'not found' });",
+        "good": "if (!order) return res.status(404).type('application/problem+json').json({ type: '/errors/not-found', title: 'Order not found', status: 404 });"
+      }
+    },
+    {
+      "id": "state-change-on-get",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s|py)$",
+      "flags": "i",
+      "match": "\\b(?:app|router|api|server|fastify|routes?|r)\\.get\\(\\s*['\"\\x60][^'\"\\x60]{0,120}/(?:delete|remove|destroy|cancel|logout|unsubscribe|approve|activate)\\b|@\\w+\\.get\\(\\s*['\"][^'\"]{0,120}/(?:delete|remove|destroy|cancel|logout|approve|activate)\\b|@\\w+\\.route\\(\\s*['\"][^'\"]{0,120}/(?:delete|remove|destroy|cancel|logout|approve|activate)\\b(?![^)]{0,200}methods)",
+      "message": "State-changing action behind GET: link prefetchers, crawlers, previews and CSRF via <img> trigger it, and retries repeat it.",
+      "fix": "Use POST (or DELETE/PATCH) with CSRF protection; keep GET safe. For one-click email links, show a confirm page that POSTs.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/routes/items.ts",
+        "bad": "router.get('/items/:id/delete', auth, async (req, res) => { await Item.destroy(req.params.id); res.redirect('/items'); });",
+        "good": "router.delete('/items/:id', auth, async (req, res) => { await Item.destroy(req.params.id); res.status(204).end(); });"
+      }
+    },
+    {
+      "id": "client-controlled-page-size",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s|py)$",
+      "match": "\\b(take|limit|first|per_?page|page_?size)\\s*[:=]\\s*(Number|parseInt|int)?\\(?\\s*(req\\.query|request\\.args\\.get\\(|request\\.query_params\\.get\\()\\.?\\s*['\"]?(limit|take|first|per_?page|page_?size|size)|@\\w+\\.(?:get|api_route)\\([^\\n]{0,200}\\n[ \\t]*(?:async[ \\t]+)?def[ \\t]+\\w+\\([^)]{0,300}\\b(?:limit|page_size|per_page|first)\\s*:\\s*int\\s*=\\s*(?:\\d+|Query\\((?![^)]{0,160}\\ble\\s*=)[^)]{0,160}\\))",
+      "unless": "Math\\.min|clamp|\\.max\\(\\s*\\d|le\\s*=\\s*\\d|min\\(\\s*int|MAX_PAGE|MAX_LIMIT|maxLimit",
+      "message": "Page size comes straight from the query string with no cap: ?limit=1000000 loads the whole table and takes the service down.",
+      "fix": "Clamp server-side: Math.min(Number(req.query.limit) || 20, 100), FastAPI Query(20, ge=1, le=100), or a schema maximum; reject or clamp above the max.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/routes/orders.ts",
+        "bad": "const rows = await prisma.order.findMany({ take: Number(req.query.limit), orderBy: { id: 'asc' } });",
+        "good": "const rows = await prisma.order.findMany({ take: Math.min(Number(req.query.limit) || 50, 100), orderBy: { id: 'asc' } });"
+      }
+    },
+    {
+      "id": "unbounded-list-endpoint",
+      "severity": "medium",
+      "files": "(routes?|controllers?|handlers?|api|views)/.*\\.(m?[jt]s|py)$|route\\.(m?[jt]s)$",
+      "match": "\\.findMany\\(\\s*\\)|\\.find\\(\\s*\\{\\s*\\}\\s*\\)(?![^;\\n]{0,80}\\.limit\\()|\\.findAll\\(\\s*\\)",
+      "unless": "paginate|pagination",
+      "message": "List endpoint returns every row: response time and memory grow with the table until it times out; clients get no stable paging.",
+      "fix": "Paginate with a cursor (keyset on created_at,id), a default limit and a hard max; return next_cursor.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "src/routes/products.ts",
+        "bad": "router.get('/products', async (req, res) => res.json(await prisma.product.findMany()));",
+        "good": "router.get('/products', async (req, res) => res.json(await prisma.product.findMany({ take: 50, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] })));"
+      }
+    },
+    {
+      "id": "signature-compare-not-constant-time",
+      "severity": "high",
+      "files": "\\.(m?[jt]s|py|go|rb|php)$",
+      "match": "(createHmac\\(|hmac\\.new\\(|hmac\\.New\\(|hash_hmac\\()[\\s\\S]{0,400}?\\b(\\w*(sig|signature|digest|expected|computed|mac)\\w*\\s*(===|!==|==|!=)|(===|!==|==|!=)\\s*[\\w.]*(sig|signature|digest|expected|computed|mac)\\w*)",
+      "unless": "timingSafeEqual|compare_digest|hmac\\.Equal|ConstantTimeCompare|secure_compare|hash_equals|verifyWebhook|Webhook\\(",
+      "message": "HMAC signature compared with ==: response timing leaks how many bytes match, letting an attacker forge webhook signatures.",
+      "fix": "Compare equal-length buffers with crypto.timingSafeEqual / hmac.compare_digest / hmac.Equal, after checking the timestamp tolerance.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "src/webhooks/verify.ts",
+        "bad": "const expected = createHmac('sha256', secret).update(raw).digest('hex');\nif (expected !== req.get('x-signature')) return res.sendStatus(401);",
+        "good": "const expected = Buffer.from(createHmac('sha256', secret).update(raw).digest('hex'));\nconst got = Buffer.from(req.get('x-signature') ?? '');\nif (got.length !== expected.length || !timingSafeEqual(got, expected)) return res.sendStatus(401);"
+      },
+      "flags": "i"
+    },
+    {
+      "id": "openapi-plain-http-server",
+      "severity": "medium",
+      "files": "(openapi|swagger)[\\w.-]*\\.(ya?ml|json)$",
+      "match": "\\burl['\"]?\\s*:\\s*['\"]?http://(?!localhost|127\\.0\\.0\\.1|0\\.0\\.0\\.0|\\[::1\\])",
+      "message": "API spec advertises a plain-HTTP server: generated clients and docs send tokens and data unencrypted to it.",
+      "fix": "List only https:// servers for non-local environments; keep http://localhost for development.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "openapi.yaml",
+        "bad": "servers:\n  - url: http://api.example.dz/v1",
+        "good": "servers:\n  - url: https://api.example.dz/v1\n  - url: http://localhost:3000/v1"
+      }
+    },
+    {
+      "id": "graphql-no-depth-or-cost-limit",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s)$",
+      "match": "new\\s+ApolloServer\\(|\\bcreateYoga\\(|\\bregister\\(\\s*mercurius\\b",
+      "unless": "[Dd]epth[Ll]imit|depth-limit|max[Dd]epth|[Cc]omplexity|[Cc]ost[Ll]imit|cost-analysis|graphql-armor|validationRules|persistedQueries|[Pp]ersisted[Oo]perations|trustedDocuments",
+      "message": "GraphQL server with no depth, cost or persisted-query limit: one nested query can fan out into millions of resolver calls and take the API down.",
+      "fix": "Add depth and cost limits (validation rules or GraphQL Armor), cap list sizes, and for first-party clients allow only persisted operations.",
+      "see": "graphql-grpc.md",
+      "examples": {
+        "path": "src/graphql/server.ts",
+        "bad": "const server = new ApolloServer({ typeDefs, resolvers });",
+        "good": "import depthLimit from 'graphql-depth-limit';\nconst server = new ApolloServer({ typeDefs, resolvers, validationRules: [depthLimit(8)] });"
+      }
+    },
+    {
+      "id": "grpc-call-without-deadline",
+      "severity": "medium",
+      "files": "\\.go$",
+      "when": "google\\.golang\\.org/grpc",
+      "match": "\\.\\w+\\(\\s*context\\.(Background|TODO)\\(\\)\\s*,\\s*&\\w+\\.\\w+Request\\{",
+      "message": "gRPC call with context.Background(): no deadline, so a stuck server holds the goroutine, stream and connection forever and failures never surface.",
+      "fix": "Derive from the caller's ctx with context.WithTimeout (shorter than the caller's own deadline) and defer cancel().",
+      "see": "graphql-grpc.md",
+      "examples": {
+        "path": "internal/billing/client.go",
+        "bad": "import \"google.golang.org/grpc\"\nfunc charge(c pb.BillingClient) error {\n\t_, err := c.Charge(context.Background(), &pb.ChargeRequest{Amount: 500})\n\treturn err\n}",
+        "good": "import \"google.golang.org/grpc\"\nfunc charge(ctx context.Context, c pb.BillingClient) error {\n\tctx, cancel := context.WithTimeout(ctx, 2*time.Second)\n\tdefer cancel()\n\t_, err := c.Charge(ctx, &pb.ChargeRequest{Amount: 500})\n\treturn err\n}"
+      }
+    },
+    {
+      "id": "proto-enum-zero-not-unspecified",
+      "severity": "medium",
+      "files": "\\.proto$",
+      "match": "^[ \\t]*enum\\s+\\w+\\s*\\{\\s*(?:(?://|option\\b)[^\\n]{0,200}\\n\\s*){0,3}(?![A-Z0-9_]*(?:UNSPECIFIED|UNKNOWN))[A-Z][A-Z0-9_]*\\s*=\\s*0\\s*;",
+      "message": "Enum whose zero value is a real state: unset or unknown values silently decode as it (an order nobody set reads as PAID).",
+      "fix": "Make the first value <ENUM>_UNSPECIFIED = 0, treat it as missing, and enable buf lint (ENUM_ZERO_VALUE_SUFFIX).",
+      "see": "graphql-grpc.md",
+      "examples": {
+        "path": "proto/orders/v1/orders.proto",
+        "bad": "enum OrderStatus {\n  PAID = 0;\n  SHIPPED = 1;\n}",
+        "good": "enum OrderStatus {\n  ORDER_STATUS_UNSPECIFIED = 0;\n  ORDER_STATUS_PAID = 1;\n  ORDER_STATUS_SHIPPED = 2;\n}"
+      }
+    },
+    {
+      "id": "rate-limit-memory-store",
+      "severity": "low",
+      "files": "\\.(m?[jt]s)$",
+      "when": "express-rate-limit",
+      "match": "\\brateLimit\\(\\s*\\{",
+      "unless": "\\bstore\\s*:",
+      "message": "express-rate-limit with its default memory store: each instance counts separately and deploys reset counts, so N instances allow N times the limit.",
+      "fix": "Pass a shared store (Redis/Valkey, Memcached, database) once more than one process serves traffic; key by account or tenant, not only IP.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/middleware/limits.ts",
+        "bad": "import { rateLimit } from 'express-rate-limit';\nexport const loginLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 10 });",
+        "good": "import { rateLimit } from 'express-rate-limit';\nimport { RedisStore } from 'rate-limit-redis';\nexport const loginLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 10, store: new RedisStore({ sendCommand }) });"
+      }
+    }
+  ]
+}

@@ -1,0 +1,372 @@
+
+ RUN  v3.2.7 /work/app
+
+ ❯ tests/s10.test.ts (15 tests | 1 failed) 19ms
+   ✓ suite 10-0 > order snapshot 10-0 2ms
+   ✓ suite 10-1 > order snapshot 10-1 0ms
+   ✓ suite 10-2 > order snapshot 10-2 0ms
+   ✓ suite 10-3 > order snapshot 10-3 0ms
+   ✓ suite 10-4 > order snapshot 10-4 0ms
+   ✓ suite 10-5 > order snapshot 10-5 0ms
+   ✓ suite 10-6 > order snapshot 10-6 0ms
+   ✓ suite 10-7 > order snapshot 10-7 0ms
+   ✓ suite 10-8 > order snapshot 10-8 0ms
+   ✓ suite 10-9 > order snapshot 10-9 0ms
+   × suite 10-10 > order snapshot 10-10 12ms
+     → expected { total: 20, label: 'A x2' } to deeply equal { total: 21, label: 'A x3', …(1) }
+   ✓ suite 10-11 > order snapshot 10-11 0ms
+   ✓ suite 10-12 > order snapshot 10-12 0ms
+   ✓ suite 10-13 > order snapshot 10-13 0ms
+   ✓ suite 10-14 > order snapshot 10-14 0ms
+ ❯ tests/s14.test.ts (15 tests | 1 failed) 16ms
+   ✓ suite 14-0 > order snapshot 14-0 2ms
+   ✓ suite 14-1 > order snapshot 14-1 0ms
+   ✓ suite 14-2 > order snapshot 14-2 0ms
+   ✓ suite 14-3 > order snapshot 14-3 0ms
+   ✓ suite 14-4 > order snapshot 14-4 0ms
+   ✓ suite 14-5 > order snapshot 14-5 0ms
+   ✓ suite 14-6 > order snapshot 14-6 0ms
+   ✓ suite 14-7 > order snapshot 14-7 0ms
+   ✓ suite 14-8 > order snapshot 14-8 0ms
+   ✓ suite 14-9 > order snapshot 14-9 0ms
+   ✓ suite 14-10 > order snapshot 14-10 0ms
+   ✓ suite 14-11 > order snapshot 14-11 0ms
+   × suite 14-12 > order snapshot 14-12 9ms
+     → expected { total: 20, label: 'A x2' } to deeply equal { total: 21, label: 'A x3', …(1) }
+   ✓ suite 14-13 > order snapshot 14-13 0ms
+   ✓ suite 14-14 > order snapshot 14-14 0ms
+ ❯ tests/s25.test.ts (15 tests | 1 failed) 14ms
+   ✓ suite 25-0 > order snapshot 25-0 2ms
+   ✓ suite 25-1 > order snapshot 25-1 0ms
+   × suite 25-2 > order snapshot 25-2 8ms
+     → expected { total: 20, label: 'A x2' } to deeply equal { total: 21, label: 'A x3', …(1) }
+   ✓ suite 25-3 > order snapshot 25-3 0ms
+   ✓ suite 25-4 > order snapshot 25-4 0ms
+   ✓ suite 25-5 > order snapshot 25-5 0ms
+   ✓ suite 25-6 > order snapshot 25-6 0ms
+   ✓ suite 25-7 > order snapshot 25-7 0ms
+   ✓ suite 25-8 > order snapshot 25-8 0ms
+   ✓ suite 25-9 > order snapshot 25-9 0ms
+   ✓ suite 25-10 > order snapshot 25-10 0ms
+   ✓ suite 25-11 > order snapshot 25-11 0ms
+   ✓ suite 25-12 > order snapshot 25-12 0ms
+   ✓ suite 25-13 > order snapshot 25-13 0ms
+   ✓ suite 25-14 > order snapshot 25-14 0ms
+ ❯ tests/s30.test.ts (15 tests | 1 failed) 14ms
+   × suite 30-0 > order snapshot 30-0 9ms
+     → expected { total: 20, label: 'A x2' } to deeply equal { total: 21, label: 'A x3', …(1) }
+   ✓ suite 30-1 > order snapshot 30-1 0ms
+   ✓ suite 30-2 > order snapshot 30-2 0ms
+   ✓ suite 30-3 > order snapshot 30-3 0ms
+   ✓ suite 30-4 > order snapshot 30-4 0ms
+   ✓ suite 30-5 > order snapshot 30-5 0ms
+   ✓ suite 30-6 > order snapshot 30-6 0ms
+   ✓ suite 30-7 > order snapshot 30-7 0ms
+   ✓ suite 30-8 > order snapshot 30-8 0ms
+   ✓ suite 30-9 > order snapshot 30-9 0ms
+   ✓ suite 30-10 > order snapshot 30-10 0ms
+   ✓ suite 30-11 > order snapshot 30-11 0ms
+   ✓ suite 30-12 > order snapshot 30-12 0ms
+   ✓ suite 30-13 > order snapshot 30-13 0ms
+   ✓ suite 30-14 > order snapshot 30-14 0ms
+ ❯ tests/s34.test.ts (15 tests | 1 failed) 15ms
+   ✓ suite 34-0 > order snapshot 34-0 2ms
+   ✓ suite 34-1 > order snapshot 34-1 0ms
+   × suite 34-2 > order snapshot 34-2 8ms
+     → expected { total: 20, label: 'A x2' } to deeply equal { total: 21, label: 'A x3', …(1) }
+   ✓ suite 34-3 > order snapshot 34-3 0ms
+   ✓ suite 34-4 > order snapshot 34-4 0ms
+   ✓ suite 34-5 > order snapshot 34-5 0ms
+   ✓ suite 34-6 > order snapshot 34-6 0ms
+   ✓ suite 34-7 > order snapshot 34-7 0ms
+   ✓ suite 34-8 > order snapshot 34-8 0ms
+   ✓ suite 34-9 > order snapshot 34-9 0ms
+   ✓ suite 34-10 > order snapshot 34-10 0ms
+   ✓ suite 34-11 > order snapshot 34-11 0ms
+   ✓ suite 34-12 > order snapshot 34-12 0ms
+   ✓ suite 34-13 > order snapshot 34-13 0ms
+   ✓ suite 34-14 > order snapshot 34-14 0ms
+ ✓ tests/s11.test.ts (15 tests) 9ms
+ ✓ tests/s13.test.ts (15 tests) 11ms
+ ✓ tests/s15.test.ts (15 tests) 8ms
+ ✓ tests/s17.test.ts (15 tests) 7ms
+ ✓ tests/s18.test.ts (15 tests) 10ms
+ ✓ tests/s19.test.ts (15 tests) 7ms
+ ✓ tests/s21.test.ts (15 tests) 9ms
+ ✓ tests/s22.test.ts (15 tests) 9ms
+ ✓ tests/s23.test.ts (15 tests) 6ms
+ ✓ tests/s26.test.ts (15 tests) 9ms
+ ✓ tests/s27.test.ts (15 tests) 8ms
+ ✓ tests/s29.test.ts (15 tests) 6ms
+ ✓ tests/s31.test.ts (15 tests) 8ms
+ ✓ tests/s33.test.ts (15 tests) 7ms
+ ✓ tests/s35.test.ts (15 tests) 8ms
+ ✓ tests/s37.test.ts (15 tests) 12ms
+ ✓ tests/s38.test.ts (15 tests) 7ms
+ ✓ tests/s39.test.ts (15 tests) 10ms
+ ❯ tests/s20.test.ts (15 tests | 1 failed) 21ms
+   ✓ suite 20-0 > order snapshot 20-0 2ms
+   × suite 20-1 > order snapshot 20-1 12ms
+     → expected { total: 20, label: 'A x2' } to deeply equal { total: 21, label: 'A x3', …(1) }
+   ✓ suite 20-2 > order snapshot 20-2 0ms
+   ✓ suite 20-3 > order snapshot 20-3 0ms
+   ✓ suite 20-4 > order snapshot 20-4 0ms
+   ✓ suite 20-5 > order snapshot 20-5 0ms
+   ✓ suite 20-6 > order snapshot 20-6 0ms
+   ✓ suite 20-7 > order snapshot 20-7 0ms
+   ✓ suite 20-8 > order snapshot 20-8 0ms
+   ✓ suite 20-9 > order snapshot 20-9 0ms
+   ✓ suite 20-10 > order snapshot 20-10 0ms
+   ✓ suite 20-11 > order snapshot 20-11 0ms
+   ✓ suite 20-12 > order snapshot 20-12 0ms
+   ✓ suite 20-13 > order snapshot 20-13 0ms
+   ✓ suite 20-14 > order snapshot 20-14 0ms
+ ❯ tests/s2.test.ts (15 tests | 1 failed) 21ms
+   ✓ suite 2-0 > order snapshot 2-0 2ms
+   ✓ suite 2-1 > order snapshot 2-1 1ms
+   ✓ suite 2-2 > order snapshot 2-2 0ms
+   ✓ suite 2-3 > order snapshot 2-3 0ms
+   ✓ suite 2-4 > order snapshot 2-4 0ms
+   ✓ suite 2-5 > order snapshot 2-5 0ms
+   ✓ suite 2-6 > order snapshot 2-6 0ms
+   × suite 2-7 > order snapshot 2-7 12ms
+     → expected { total: 20, label: 'A x2' } to deeply equal { total: 21, label: 'A x3', …(1) }
+   ✓ suite 2-8 > order snapshot 2-8 1ms
+   ✓ suite 2-9 > order snapshot 2-9 0ms
+   ✓ suite 2-10 > order snapshot 2-10 0ms
+   ✓ suite 2-11 > order snapshot 2-11 0ms
+   ✓ suite 2-12 > order snapshot 2-12 0ms
+   ✓ suite 2-13 > order snapshot 2-13 0ms
+   ✓ suite 2-14 > order snapshot 2-14 0ms
+ ❯ tests/s6.test.ts (15 tests | 1 failed) 16ms
+   ✓ suite 6-0 > order snapshot 6-0 2ms
+   ✓ suite 6-1 > order snapshot 6-1 0ms
+   ✓ suite 6-2 > order snapshot 6-2 0ms
+   ✓ suite 6-3 > order snapshot 6-3 0ms
+   ✓ suite 6-4 > order snapshot 6-4 0ms
+   × suite 6-5 > order snapshot 6-5 8ms
+     → expected { total: 20, label: 'A x2' } to deeply equal { total: 21, label: 'A x3', …(1) }
+   ✓ suite 6-6 > order snapshot 6-6 0ms
+   ✓ suite 6-7 > order snapshot 6-7 0ms
+   ✓ suite 6-8 > order snapshot 6-8 0ms
+   ✓ suite 6-9 > order snapshot 6-9 0ms
+   ✓ suite 6-10 > order snapshot 6-10 0ms
+   ✓ suite 6-11 > order snapshot 6-11 0ms
+   ✓ suite 6-12 > order snapshot 6-12 0ms
+   ✓ suite 6-13 > order snapshot 6-13 0ms
+   ✓ suite 6-14 > order snapshot 6-14 0ms
+ ✓ tests/s12.test.ts (15 tests) 6ms
+ ✓ tests/s16.test.ts (15 tests) 9ms
+ ✓ tests/s24.test.ts (15 tests) 9ms
+ ✓ tests/s28.test.ts (15 tests) 10ms
+ ✓ tests/s32.test.ts (15 tests) 10ms
+ ✓ tests/s36.test.ts (15 tests) 9ms
+ ✓ tests/s1.test.ts (15 tests) 11ms
+ ✓ tests/s3.test.ts (15 tests) 20ms
+ ✓ tests/s5.test.ts (15 tests) 7ms
+ ✓ tests/s7.test.ts (15 tests) 6ms
+ ✓ tests/s9.test.ts (15 tests) 7ms
+ ✓ tests/s0.test.ts (15 tests) 6ms
+ ✓ tests/s4.test.ts (15 tests) 8ms
+ ✓ tests/s8.test.ts (15 tests) 7ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 8 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  tests/s10.test.ts > suite 10-10 > order snapshot 10-10
+AssertionError: expected { total: 20, label: 'A x2' } to deeply equal { total: 21, label: 'A x3', …(1) }
+
+[32m- Expected[39m
+[31m+ Received[39m
+
+[2m  {[22m
+[32m-   "extra": true,[39m
+[32m-   "label": "A x3",[39m
+[32m-   "total": 21,[39m
+[31m+   "label": "A x2",[39m
+[31m+   "total": 20,[39m
+[2m  }[22m
+
+ ❯ tests/s10.test.ts:66:72
+     64|   it("order snapshot 10-10", () => {
+     65|     const items = [{ id: "a", name: "A", price: 10, qty: 2, tags: ["x"…
+     66|     expect({ total: s.total40(items, 0), label: s.label40(items[0]) })…
+       |                                                                        ^
+     67|   });
+     68| });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/8]⎯
+
+ FAIL  tests/s14.test.ts > suite 14-12 > order snapshot 14-12
+AssertionError: expected { total: 20, label: 'A x2' } to deeply equal { total: 21, label: 'A x3', …(1) }
+
+[32m- Expected[39m
+[31m+ Received[39m
+
+[2m  {[22m
+[32m-   "extra": true,[39m
+[32m-   "label": "A x3",[39m
+[32m-   "total": 21,[39m
+[31m+   "label": "A x2",[39m
+[31m+   "total": 20,[39m
+[2m  }[22m
+
+ ❯ tests/s14.test.ts:78:72
+     76|   it("order snapshot 14-12", () => {
+     77|     const items = [{ id: "a", name: "A", price: 10, qty: 2, tags: ["x"…
+     78|     expect({ total: s.total42(items, 0), label: s.label42(items[0]) })…
+       |                                                                        ^
+     79|   });
+     80| });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/8]⎯
+
+ FAIL  tests/s2.test.ts > suite 2-7 > order snapshot 2-7
+AssertionError: expected { total: 20, label: 'A x2' } to deeply equal { total: 21, label: 'A x3', …(1) }
+
+[32m- Expected[39m
+[31m+ Received[39m
+
+[2m  {[22m
+[32m-   "extra": true,[39m
+[32m-   "label": "A x3",[39m
+[32m-   "total": 21,[39m
+[31m+   "label": "A x2",[39m
+[31m+   "total": 20,[39m
+[2m  }[22m
+
+ ❯ tests/s2.test.ts:48:72
+     46|   it("order snapshot 2-7", () => {
+     47|     const items = [{ id: "a", name: "A", price: 10, qty: 2, tags: ["x"…
+     48|     expect({ total: s.total37(items, 0), label: s.label37(items[0]) })…
+       |                                                                        ^
+     49|   });
+     50| });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/8]⎯
+
+ FAIL  tests/s20.test.ts > suite 20-1 > order snapshot 20-1
+AssertionError: expected { total: 20, label: 'A x2' } to deeply equal { total: 21, label: 'A x3', …(1) }
+
+[32m- Expected[39m
+[31m+ Received[39m
+
+[2m  {[22m
+[32m-   "extra": true,[39m
+[32m-   "label": "A x3",[39m
+[32m-   "total": 21,[39m
+[31m+   "label": "A x2",[39m
+[31m+   "total": 20,[39m
+[2m  }[22m
+
+ ❯ tests/s20.test.ts:12:70
+     10|   it("order snapshot 20-1", () => {
+     11|     const items = [{ id: "a", name: "A", price: 10, qty: 2, tags: ["x"…
+     12|     expect({ total: s.total1(items, 0), label: s.label1(items[0]) }).t…
+       |                                                                      ^
+     13|   });
+     14| });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/8]⎯
+
+ FAIL  tests/s25.test.ts > suite 25-2 > order snapshot 25-2
+AssertionError: expected { total: 20, label: 'A x2' } to deeply equal { total: 21, label: 'A x3', …(1) }
+
+[32m- Expected[39m
+[31m+ Received[39m
+
+[2m  {[22m
+[32m-   "extra": true,[39m
+[32m-   "label": "A x3",[39m
+[32m-   "total": 21,[39m
+[31m+   "label": "A x2",[39m
+[31m+   "total": 20,[39m
+[2m  }[22m
+
+ ❯ tests/s25.test.ts:18:72
+     16|   it("order snapshot 25-2", () => {
+     17|     const items = [{ id: "a", name: "A", price: 10, qty: 2, tags: ["x"…
+     18|     expect({ total: s.total17(items, 0), label: s.label17(items[0]) })…
+       |                                                                        ^
+     19|   });
+     20| });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[5/8]⎯
+
+ FAIL  tests/s30.test.ts > suite 30-0 > order snapshot 30-0
+AssertionError: expected { total: 20, label: 'A x2' } to deeply equal { total: 21, label: 'A x3', …(1) }
+
+[32m- Expected[39m
+[31m+ Received[39m
+
+[2m  {[22m
+[32m-   "extra": true,[39m
+[32m-   "label": "A x3",[39m
+[32m-   "total": 21,[39m
+[31m+   "label": "A x2",[39m
+[31m+   "total": 20,[39m
+[2m  }[22m
+
+ ❯ tests/s30.test.ts:6:72
+      4|   it("order snapshot 30-0", () => {
+      5|     const items = [{ id: "a", name: "A", price: 10, qty: 2, tags: ["x"…
+      6|     expect({ total: s.total30(items, 0), label: s.label30(items[0]) })…
+       |                                                                        ^
+      7|   });
+      8| });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[6/8]⎯
+
+ FAIL  tests/s34.test.ts > suite 34-2 > order snapshot 34-2
+AssertionError: expected { total: 20, label: 'A x2' } to deeply equal { total: 21, label: 'A x3', …(1) }
+
+[32m- Expected[39m
+[31m+ Received[39m
+
+[2m  {[22m
+[32m-   "extra": true,[39m
+[32m-   "label": "A x3",[39m
+[32m-   "total": 21,[39m
+[31m+   "label": "A x2",[39m
+[31m+   "total": 20,[39m
+[2m  }[22m
+
+ ❯ tests/s34.test.ts:18:72
+     16|   it("order snapshot 34-2", () => {
+     17|     const items = [{ id: "a", name: "A", price: 10, qty: 2, tags: ["x"…
+     18|     expect({ total: s.total32(items, 0), label: s.label32(items[0]) })…
+       |                                                                        ^
+     19|   });
+     20| });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[7/8]⎯
+
+ FAIL  tests/s6.test.ts > suite 6-5 > order snapshot 6-5
+AssertionError: expected { total: 20, label: 'A x2' } to deeply equal { total: 21, label: 'A x3', …(1) }
+
+[32m- Expected[39m
+[31m+ Received[39m
+
+[2m  {[22m
+[32m-   "extra": true,[39m
+[32m-   "label": "A x3",[39m
+[32m-   "total": 21,[39m
+[31m+   "label": "A x2",[39m
+[31m+   "total": 20,[39m
+[2m  }[22m
+
+ ❯ tests/s6.test.ts:36:72
+     34|   it("order snapshot 6-5", () => {
+     35|     const items = [{ id: "a", name: "A", price: 10, qty: 2, tags: ["x"…
+     36|     expect({ total: s.total35(items, 0), label: s.label35(items[0]) })…
+       |                                                                        ^
+     37|   });
+     38| });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[8/8]⎯
+
+
+ Test Files  8 failed | 32 passed (40)
+      Tests  8 failed | 592 passed (600)
+   Start at  13:19:31
+   Duration  10.68s (transform 637ms, setup 0ms, collect 1.19s, tests 410ms, environment 8ms, prepare 2.63s)
+

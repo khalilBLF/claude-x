@@ -1,0 +1,193 @@
+{
+  "domain": "edtech-lms",
+  "probes": [
+    {
+      "id": "quiz-answer-key-in-client",
+      "severity": "high",
+      "files": "^(?!.*(admin|author|editor|backoffice|teacher)).*(\\.(jsx|tsx|vue|svelte)|(components|pages|views|client|frontend|screens)/[^\\n]*\\.(m?[jt]s|dart))$",
+      "flags": "i",
+      "when": "quiz|exam|question|assessment|qcm|test",
+      "match": "(===?|!==?)\\s*[\\w.?\\[\\]]{0,40}\\.(correctAnswer|correct_answer|correctOption|correct_option|answerKey|answer_key|correctIndex|correct_index)\\b|\\.(correctAnswer|correct_answer|correctOption|answerKey|answer_key|correctIndex|correct_index|isCorrect|is_correct)\\s*(===?|!==?)",
+      "message": "The client compares answers with a key it received: every learner can read the answers in DevTools or the bundle, and client scores can be forged.",
+      "fix": "Send items without keys; submit responses to the server, score there from the stored item version, and return feedback after submission.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/components/Quiz.tsx",
+        "bad": "const isRight = selected === question.correctAnswer;\nsetScore((s) => s + (isRight ? 1 : 0));",
+        "good": "const result = await api.submitResponse(attemptId, question.id, selected);\nsetFeedback(result.feedback);"
+      }
+    },
+    {
+      "id": "score-from-request-body",
+      "severity": "high",
+      "files": "\\.(m?[jt]s|py|php|rb)$",
+      "flags": "i",
+      "when": "quiz|attempt|exam|grade|lti|lineitem|gradebook",
+      "match": "\\b(score|grade|points|scoreGiven|score_given)\\w*\\s*[:=]\\s*(await\\s+)?(req\\.body|request\\.data|request\\.json|request\\.form|request\\.POST|ctx\\.request\\.body|payload|body)(\\(\\))?(\\.|\\[\\s*['\"]|\\.get\\(\\s*['\"])(score|grade|points|scoreGiven|score_given)\\b",
+      "message": "The server takes the score from the request body: learners can post any grade, and it flows into the LMS gradebook through grade passback.",
+      "fix": "Accept only responses; compute the score on the server from the stored attempt and item version, then post that to the gradebook (AGS).",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/routes/attempts.ts",
+        "bad": "router.post('/attempts/:id/submit', async (req, res) => {\n  const score = req.body.score;\n  await postScore(req.params.id, score);\n});",
+        "good": "router.post('/attempts/:id/submit', async (req, res) => {\n  const attempt = await saveResponses(req.params.id, req.body.responses);\n  await postScore(attempt.id, gradeAttempt(attempt));\n});"
+      }
+    },
+    {
+      "id": "lti-token-verify-no-audience",
+      "severity": "high",
+      "files": "\\.(m?[jt]s)$",
+      "when": "lti|deployment_id|LtiResourceLinkRequest|id_token",
+      "match": "\\bjwtVerify\\(\\s*[^,\\n]{1,80},\\s*[^,\\n)]{1,120}(?:\\)|,\\s*\\{(?:(?!audience)[^}\\n]){0,200}\\}\\s*\\))|\\bjwt\\.verify\\(\\s*[^,\\n]{1,80},\\s*[^,\\n)]{1,120}(?:\\)|,\\s*\\{(?:(?!audience)[^}\\n]){0,200}\\}\\s*[,)])",
+      "unless": "audience",
+      "message": "LTI id_token verified without an audience check: a token minted by the platform for another tool (or another client id) is accepted as a launch into yours.",
+      "fix": "Pass issuer and audience (your client id) to jwtVerify / jwt.verify, check azp when aud has several values, then nonce, deployment_id and version.",
+      "see": "lti-scorm-xapi.md",
+      "examples": {
+        "path": "src/lti/launch.ts",
+        "bad": "// LTI 1.3 id_token\nconst { payload } = await jwtVerify(idToken, jwks);",
+        "good": "// LTI 1.3 id_token\nconst { payload } = await jwtVerify(idToken, jwks, { issuer: reg.issuer, audience: reg.clientId, maxTokenAge: '5m' });"
+      }
+    },
+    {
+      "id": "scorm-commit-on-unload-only",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|html?)$",
+      "when": "LMSCommit|LMSFinish|API_1484_11|scorm|Terminate\\(",
+      "match": "addEventListener\\(\\s*['\"](beforeunload|unload)['\"]|window\\.on(beforeunload|unload)\\s*=|<body[^>\\n]{0,200}onunload=",
+      "unless": "pagehide|visibilitychange",
+      "message": "SCORM progress is committed only on unload: mobile browsers kill tabs without firing it, so learners lose bookmarks and completions.",
+      "fix": "Commit on milestones and on pagehide/visibilitychange (hidden) using fetch keepalive or sendBeacon; keep unload only as a last extra.",
+      "see": "lti-scorm-xapi.md",
+      "examples": {
+        "path": "player/runtime.js",
+        "bad": "// scorm player\nwindow.addEventListener('beforeunload', () => API.LMSCommit(''));",
+        "good": "// scorm player\nwindow.addEventListener('pagehide', flushCommit);\ndocument.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushCommit(); });"
+      }
+    },
+    {
+      "id": "scorm-suspend-data-unbounded",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|html?)$",
+      "match": "(LMSSetValue|SetValue|setValue|lmsSetValue)\\(\\s*['\"]cmi\\.suspend_data['\"]\\s*,\\s*JSON\\.stringify\\(",
+      "unless": "\\.length|compress|LZString|lz-string|pako|4096|64000|MAX_SUSPEND",
+      "message": "Whole state JSON is written to cmi.suspend_data with no size check: SCORM 1.2 allows 4,096 chars (2004: 64,000), so resume data is truncated or rejected.",
+      "fix": "Store compact ids instead of text, compress (LZ-based), check length against the version limit, and surface an error instead of silently losing state.",
+      "see": "lti-scorm-xapi.md",
+      "examples": {
+        "path": "course/js/state.js",
+        "bad": "API.LMSSetValue('cmi.suspend_data', JSON.stringify(state));",
+        "good": "const data = LZString.compressToBase64(JSON.stringify(compact(state)));\nif (data.length > 4096) reportOverflow(data.length); else API.LMSSetValue('cmi.suspend_data', data);"
+      }
+    },
+    {
+      "id": "scorm-data-model-mismatch",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|html?)$",
+      "match": "LMSSetValue\\(\\s*['\"]cmi\\.(completion_status|success_status|score\\.scaled|location|session_time|exit)['\"]|\\bSetValue\\(\\s*['\"]cmi\\.core\\.",
+      "message": "SCORM 2004 keys are sent through the 1.2 API (or 1.2 cmi.core keys through the 2004 API): the LMS rejects them and completion or scores never register.",
+      "fix": "Use one data model per package version: 1.2 uses cmi.core.lesson_status/score.raw via LMSSetValue; 2004 uses cmi.completion_status/success_status/score.scaled via SetValue.",
+      "see": "lti-scorm-xapi.md",
+      "examples": {
+        "path": "course/js/tracking.js",
+        "bad": "API.LMSSetValue('cmi.completion_status', 'completed');",
+        "good": "API.LMSSetValue('cmi.core.lesson_status', 'completed');"
+      }
+    },
+    {
+      "id": "xapi-actor-email-mbox",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|py)$",
+      "flags": "i",
+      "when": "xapi|statement|verb|lrs|tincan|cmi5",
+      "match": "[\"']?mbox[\"']?\\s*:\\s*(`mailto:\\$\\{|[\"']mailto:[\"']\\s*\\+|f[\"']mailto:\\{)",
+      "message": "xAPI statements identify learners by email (mbox): emails spread to every LRS, export and analytics copy of the learning records.",
+      "fix": "Use actor.account { homePage: your app URL, name: opaque learner id }; keep the id-to-person mapping in your own access-controlled store.",
+      "see": "lti-scorm-xapi.md",
+      "examples": {
+        "path": "src/xapi/statements.ts",
+        "bad": "const actor = { objectType: 'Agent', mbox: `mailto:${user.email}` };",
+        "good": "const actor = { objectType: 'Agent', account: { homePage: 'https://learn.example', name: user.publicId } };"
+      }
+    },
+    {
+      "id": "fsrs-naive-datetime",
+      "severity": "medium",
+      "files": "\\.py$",
+      "when": "fsrs",
+      "match": "review_card\\([^)\\n]{0,80}datetime\\.(now\\(\\s*\\)|utcnow\\(\\))|\\bdue\\s*=\\s*datetime\\.(now\\(\\s*\\)|utcnow\\(\\))",
+      "message": "py-fsrs gets a naive datetime: the library works in UTC only, so reviews fail or due dates shift by the server's offset.",
+      "fix": "Pass timezone-aware UTC datetimes (datetime.now(timezone.utc)) and convert to the learner's zone only for display and day rollover.",
+      "see": "assessment-srs.md",
+      "examples": {
+        "path": "app/srs/review.py",
+        "bad": "from fsrs import Scheduler, Rating\ncard, log = scheduler.review_card(card, Rating.Good, datetime.now())",
+        "good": "from fsrs import Scheduler, Rating\ncard, log = scheduler.review_card(card, Rating.Good, datetime.now(timezone.utc))"
+      }
+    },
+    {
+      "id": "ts-fsrs-removed-v6-api",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?)$",
+      "when": "from\\s+['\"]ts-fsrs['\"]|require\\(\\s*['\"]ts-fsrs['\"]\\s*\\)|import\\(\\s*['\"]ts-fsrs['\"]",
+      "match": "\\.elapsed_days\\b|\\blast_elapsed_days\\b|\\bfix(Date|Rating|State)\\(|\\bforgetting_curve\\(|\\.get_retrievability\\(|\\b(Rating|State)\\[\\s*\\d|\\bafterHandler\\b",
+      "message": "Code uses ts-fsrs APIs removed or changed in v6 (elapsed_days, fix* helpers, enum reverse lookup, afterHandler): it breaks or misbehaves after upgrading.",
+      "fix": "Follow the v6 migration: derive elapsed time from review timestamps, use model forgettingCurve/retrievability, typeof Rating.X types, and transform results at call sites.",
+      "see": "assessment-srs.md",
+      "examples": {
+        "path": "src/srs/schedule.ts",
+        "bad": "import { fsrs, Rating } from 'ts-fsrs';\nconst gap = card.elapsed_days;\nconst label = Rating[grade];",
+        "good": "import { DefaultScheduler, Rating } from 'ts-fsrs';\nconst gap = scheduler.chrono.difference(card.lastReviewAt, now);\nconst label = gradeLabel(grade);"
+      }
+    },
+    {
+      "id": "integrity-auto-fail-on-blur",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|vue|svelte)$",
+      "flags": "i",
+      "when": "quiz|exam|assessment|attempt",
+      "match": "addEventListener\\(\\s*['\"](blur|visibilitychange)['\"][\\s\\S]{0,250}?(submitAttempt|autoSubmit|forceSubmit|failAttempt|disqualif|score\\s*=\\s*0\\b|setScore\\(\\s*0\\s*\\))",
+      "unless": "flagForReview|flag_for_review|reviewQueue|review_queue|suspicion",
+      "message": "A tab switch or focus loss automatically submits or fails the exam: notifications and assistive tools trigger it, so honest students are punished.",
+      "fix": "Record focus events as signals and flag the attempt for human review; rely on item banks, randomization and time windows for integrity.",
+      "see": "assessment-srs.md",
+      "examples": {
+        "path": "src/exam/ExamPage.tsx",
+        "bad": "document.addEventListener('visibilitychange', () => {\n  if (document.hidden) forceSubmit(attemptId);\n});",
+        "good": "document.addEventListener('visibilitychange', () => {\n  if (document.hidden) flagForReview(attemptId, 'focus-lost');\n});"
+      }
+    },
+    {
+      "id": "ags-score-without-timestamp",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|py|php|rb)$",
+      "when": "lti-ags|vnd\\.ims\\.lis\\.v1\\.score|lineitem|line_item|lineItem",
+      "match": "['\"]?scoreGiven['\"]?\\s*[:=]>?",
+      "unless": "timestamp",
+      "message": "AGS score posted without a timestamp: platforms reject it or keep an older score, so the gradebook silently shows the wrong grade.",
+      "fix": "Send timestamp (ISO 8601 with offset, monotonic per user and line item), scoreMaximum, activityProgress and gradingProgress with every score; retry from a queue.",
+      "see": "lti-scorm-xapi.md",
+      "examples": {
+        "path": "src/lti/grades.ts",
+        "bad": "await fetch(`${lineItem}/scores`, { method: 'POST', headers: { 'Content-Type': 'application/vnd.ims.lis.v1.score+json' },\n  body: JSON.stringify({ userId, scoreGiven: pts, scoreMaximum: max, activityProgress: 'Completed', gradingProgress: 'FullyGraded' }) });",
+        "good": "await fetch(`${lineItem}/scores`, { method: 'POST', headers: { 'Content-Type': 'application/vnd.ims.lis.v1.score+json' },\n  body: JSON.stringify({ userId, scoreGiven: pts, scoreMaximum: max, activityProgress: 'Completed', gradingProgress: 'FullyGraded', timestamp: gradedAt.toISOString() }) });"
+      }
+    },
+    {
+      "id": "srs-review-log-dropped",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|py)$",
+      "when": "ts-fsrs|from fsrs import|import fsrs",
+      "match": "\\b(?:const|let|var)\\s*\\{\\s*card\\s*(?::\\s*\\w+\\s*)?\\}\\s*=\\s*(?:await\\s+)?\\w+\\.(?:review|next)\\(|^\\s*\\w+\\s*,\\s*_\\s*=\\s*\\w+\\.review_card\\(",
+      "unless": "revlog|review_log|ReviewLog|reviewLog",
+      "message": "Spaced-repetition review keeps the new card but drops the review log: the optimizer, undo/rollback and learning analytics lose their only data.",
+      "fix": "Keep both results and save them in one transaction: const { card, log } = ... (ts-fsrs) / card, review_log = scheduler.review_card(...) (py-fsrs).",
+      "see": "assessment-srs.md",
+      "examples": {
+        "path": "app/srs/review.py",
+        "bad": "from fsrs import Scheduler, Rating\ncard, _ = scheduler.review_card(card, Rating.Good)\nrepo.save(card)",
+        "good": "from fsrs import Scheduler, Rating\ncard, review_log = scheduler.review_card(card, Rating.Good)\nrepo.save(card, review_log)"
+      }
+    }
+  ]
+}

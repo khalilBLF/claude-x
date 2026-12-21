@@ -1,0 +1,171 @@
+{
+  "domain": "bug-bounty-appsec",
+  "probes": [
+    {
+      "id": "security-txt-missing-expires",
+      "severity": "low",
+      "files": "(^|/)security\\.txt$",
+      "flags": "i",
+      "match": "^Contact:",
+      "unless": "^Expires:\\s*\\d{4}-",
+      "message": "security.txt without an Expires field is invalid under RFC 9116: tools and researchers treat it as stale and may not trust the contact.",
+      "fix": "Add Expires: <ISO 8601 date less than a year ahead> and renew it automatically (CI job or calendar), next to the Contact lines.",
+      "see": "running-a-program.md",
+      "examples": {
+        "path": "public/.well-known/security.txt",
+        "bad": "Contact: mailto:security@example.com\nPolicy: https://example.com/security\n",
+        "good": "Contact: mailto:security@example.com\nExpires: 2027-11-30T00:00:00.000Z\nPolicy: https://example.com/security\n"
+      }
+    },
+    {
+      "id": "security-txt-insecure-contact",
+      "severity": "low",
+      "files": "(^|/)security\\.txt$",
+      "flags": "i",
+      "match": "^(Contact|Policy|Encryption|Canonical):\\s*http://",
+      "message": "security.txt points researchers to a plain-HTTP URL: reports (often with working exploit details) can be read or redirected in transit.",
+      "fix": "Use https:// URLs (or mailto:) for Contact, Policy, Encryption and Canonical, and serve the file itself over HTTPS.",
+      "see": "running-a-program.md",
+      "examples": {
+        "path": ".well-known/security.txt",
+        "bad": "Contact: http://example.com/report\nExpires: 2027-11-30T00:00:00.000Z\n",
+        "good": "Contact: https://example.com/report\nExpires: 2027-11-30T00:00:00.000Z\n"
+      }
+    },
+    {
+      "id": "scanner-without-rate-limit",
+      "severity": "medium",
+      "files": "\\.(sh|bash|zsh|ya?ml)$|(^|/)Makefile$|(^|/)justfile$",
+      "match": "^(?![ \\t]*(#|//))[^\\n]{0,200}?(?<![\\w-])(ffuf|nuclei|feroxbuster)\\s(?!\\s*-(version|update|ut|up|h|help)\\b)(?![^\\n]{0,400}(-rate\\b|-rl\\b|-rlm\\b|--rate-limit|-rate-limit|--scan-limit))(?![^\\n]{0,400}\\\\\\s*$)[^\\n]{0,400}",
+      "message": "Scanner runs with no rate limit: default concurrency can exceed a program's limit, get you banned and count as a denial-of-service attempt.",
+      "fix": "Set the program's limit explicitly (ffuf -rate N, nuclei -rl N -c N, feroxbuster --rate-limit N) and send the required identification header.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "recon/scan.sh",
+        "bad": "nuclei -l live.txt -severity high,critical\n",
+        "good": "nuclei -l live.txt -rl 5 -c 5 -severity high,critical -H \"X-Bug-Bounty: me\"\n"
+      }
+    },
+    {
+      "id": "sqlmap-data-extraction",
+      "severity": "high",
+      "files": "\\.(sh|bash|zsh|ya?ml)$|(^|/)Makefile$|(^|/)justfile$|\\.py$",
+      "match": "^(?![ \\t]*(#|//))[^\\n]{0,200}?\\bsqlmap\\b[^\\n]{0,400}\\s--(dump|dump-all|os-shell|os-pwn|os-cmd|sql-shell|sql-query|file-read|file-write|passwords|search)\\b",
+      "message": "sqlmap set to extract data or get a shell: this goes past proof of concept, reads real users' data and breaks almost every program's rules.",
+      "fix": "Stop at detection: --banner or a boolean/time proof with --technique and --delay; report the injection without dumping anything.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "poc/sqli.sh",
+        "bad": "sqlmap -u \"https://app.example.com/item?id=1\" --batch --dump\n",
+        "good": "sqlmap -u \"https://app.example.com/item?id=1\" --batch --banner --delay 2 --technique=B\n"
+      }
+    },
+    {
+      "id": "interactsh-public-server",
+      "severity": "medium",
+      "files": "\\.(sh|bash|zsh|ya?ml)$|(^|/)Makefile$|(^|/)justfile$|\\.py$",
+      "match": "^(?![ \\t]*(#|//))[^\\n]{0,200}?\\binteractsh-client\\b(?![^\\n]{0,300}\\s-(s|server)[\\s=])[^\\n]{0,300}",
+      "message": "interactsh-client without -server sends callbacks to shared public servers: target hostnames and data leave to a third party during your test.",
+      "fix": "Run your own interactsh server (or Burp Collaborator) and point the client at it with -server <your-host>; check the program allows OOB testing.",
+      "see": "recon-and-methodology.md",
+      "examples": {
+        "path": "tools/oob.sh",
+        "bad": "interactsh-client -v -o oob.log\n",
+        "good": "interactsh-client -server oob.myresearch.example -token \"$OOB_TOKEN\" -o oob.log\n"
+      }
+    },
+    {
+      "id": "host-header-in-email-link",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|py|php|rb)$",
+      "flags": "i",
+      "when": "reset|verif|confirm|invite|magic|activat",
+      "match": "(req\\.headers\\.host|req\\.headers\\[['\\\"]host['\\\"]\\]|req\\.headers\\[['\\\"]x-forwarded-host['\\\"]\\]|req\\.get\\(\\s*['\\\"](x-forwarded-)?host['\\\"]\\s*\\)|req\\.hostname|request\\.host_url|request\\.url_root|request\\.host\\b|request\\.headers\\.get\\(\\s*['\\\"](x-forwarded-)?host['\\\"]|\\$_SERVER\\[['\\\"]HTTP_(X_FORWARDED_)?HOST['\\\"]\\]|headers\\(\\)\\.get\\(\\s*['\\\"](x-forwarded-)?host['\\\"]\\))[^\\n]{0,160}(reset|verif|confirm|invite|magic|activat|token)|(reset|verif|confirm|invite|magic|activat)[^\\n]{0,160}(req\\.headers\\.host|req\\.headers\\[['\\\"]host['\\\"]\\]|req\\.headers\\[['\\\"]x-forwarded-host['\\\"]\\]|req\\.get\\(\\s*['\\\"](x-forwarded-)?host['\\\"]\\s*\\)|req\\.hostname|request\\.host_url|request\\.url_root|request\\.host\\b|request\\.headers\\.get\\(\\s*['\\\"](x-forwarded-)?host['\\\"]|\\$_SERVER\\[['\\\"]HTTP_(X_FORWARDED_)?HOST['\\\"]\\]|headers\\(\\)\\.get\\(\\s*['\\\"](x-forwarded-)?host['\\\"]\\))",
+      "message": "Emailed link built from the request Host header: an attacker sends the request with their host, the victim's reset/verify link points there and leaks the token.",
+      "fix": "Build links from a configured base URL (APP_URL env/settings), never from Host or X-Forwarded-Host; validate hosts at the proxy too.",
+      "see": "recon-and-methodology.md",
+      "examples": {
+        "path": "src/auth/reset.ts",
+        "bad": "const link = `${req.protocol}://${req.get('host')}/reset-password?token=${token}`;\nawait mailer.send(user.email, link);\n",
+        "good": "const link = new URL(`/reset-password?token=${token}`, process.env.APP_URL).toString();\nawait mailer.send(user.email, link);\n"
+      }
+    },
+    {
+      "id": "login-user-enumeration",
+      "severity": "medium",
+      "files": "(auth|login|signin|sign-in|session|account)[^/]*\\.(m?[jt]sx?|py|php|rb|go)$|(^|/)(auth|login)/[^/]+\\.(m?[jt]sx?|py|php|rb|go)$",
+      "flags": "i",
+      "when": "['\\\"`](user|account|email|no user)[^'\\\"`\\n]{0,30}(does not exist|doesn't exist|not found|not registered)",
+      "match": "['\"\\x60][^'\"\\x60\\n]{0,30}(incorrect|wrong|invalid|bad) password(?!\\s*(reset|link|token|code|change))[^'\"\\x60\\n]{0,30}['\"\\x60]",
+      "message": "Login answers differently for unknown accounts and wrong passwords: anyone can confirm which emails have accounts and target them.",
+      "fix": "Return one generic error (\"Invalid email or password\") with the same status and similar timing (hash a dummy password when the user is missing).",
+      "see": "reports-cvss4.md",
+      "examples": {
+        "path": "src/routes/login.ts",
+        "bad": "if (!user) return res.status(404).json({ error: 'User not found' });\nif (!ok) return res.status(401).json({ error: 'Incorrect password' });\n",
+        "good": "if (!user || !ok) return res.status(401).json({ error: 'Invalid email or password' });\n"
+      }
+    },
+    {
+      "id": "trust-proxy-any-hop",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s)$",
+      "when": "rate-?limit|rateLimit|slowDown|throttle",
+      "match": "\\.set\\(\\s*['\\\"]trust proxy['\\\"]\\s*,\\s*true\\s*\\)",
+      "message": "trust proxy = true trusts every X-Forwarded-For hop: a client sets its own IP per request, so IP rate limits on login/OTP are bypassed.",
+      "fix": "Trust only your real proxies: app.set('trust proxy', 1) for one hop, or the proxy's IP/CIDR list; also rate-limit per account.",
+      "see": "recon-and-methodology.md",
+      "examples": {
+        "path": "src/app.ts",
+        "bad": "import rateLimit from 'express-rate-limit';\napp.set('trust proxy', true);\napp.use('/login', rateLimit({ windowMs: 60000, limit: 5 }));\n",
+        "good": "import rateLimit from 'express-rate-limit';\napp.set('trust proxy', 1);\napp.use('/login', rateLimit({ windowMs: 60000, limit: 5 }));\n"
+      }
+    },
+    {
+      "id": "graphql-introspection-always-on",
+      "severity": "low",
+      "files": "\\.(m?[jt]s)$",
+      "when": "ApolloServer|createYoga|mercurius|GraphQLModule",
+      "match": "\\bintrospection\\s*:\\s*true\\b",
+      "unless": "NODE_ENV|isProd|isDev|process\\.env\\.\\w*(INTROSPECTION|ENV)",
+      "message": "GraphQL introspection forced on in every environment: on a private API it hands testers and attackers the full schema, hidden fields included.",
+      "fix": "Tie it to the environment (introspection: process.env.NODE_ENV !== 'production') unless the API is public by design; enforce field-level auth either way.",
+      "see": "recon-and-methodology.md",
+      "examples": {
+        "path": "src/graphql/server.ts",
+        "bad": "const server = new ApolloServer({ typeDefs, resolvers, introspection: true });\n",
+        "good": "const server = new ApolloServer({ typeDefs, resolvers, introspection: process.env.NODE_ENV !== 'production' });\n"
+      }
+    },
+    {
+      "id": "security-txt-expired",
+      "severity": "low",
+      "files": "(^|/)security\\.txt$",
+      "match": "^Expires:\\s*(?:19\\d\\d|20[01]\\d|202[0-5])-",
+      "message": "security.txt Expires date is in the past: RFC 9116 says to treat the file as stale, so researchers may not trust the contact.",
+      "fix": "Set Expires less than a year ahead and renew it automatically (CI job or deploy step that rewrites the date).",
+      "see": "running-a-program.md",
+      "examples": {
+        "path": "public/.well-known/security.txt",
+        "bad": "Contact: mailto:security@example.com\nExpires: 2024-12-31T23:00:00.000Z",
+        "good": "Contact: mailto:security@example.com\nExpires: 2027-11-30T23:00:00.000Z"
+      }
+    },
+    {
+      "id": "llm-markdown-image-exfil",
+      "severity": "medium",
+      "files": "\\.(jsx|tsx)$",
+      "when": "useChat|useCompletion|streamText|role\\s*===?\\s*['\"]assistant['\"]|chat\\.completions|@ai-sdk|from ['\"]ai['\"]|openai|anthropic|ai-elements|message\\.content",
+      "match": "<(?:Streamdown|ReactMarkdown|Markdown|MemoizedReactMarkdown|\\w+Markdown\\w*)\\b(?![^>]{0,600}(?:allowedImagePrefixes|disallowedElements|allowedElements|urlTransform|defaultOrigin))",
+      "unless": "allowedImagePrefixes|disallowedElements|allowedElements|urlTransform|defaultOrigin|img\\s*:\\s*\\(\\)\\s*=>\\s*null",
+      "message": "Model output rendered as markdown with images from any origin: an indirect prompt injection makes the browser load attacker URLs carrying chat data.",
+      "fix": "Restrict images and links (Streamdown allowedImagePrefixes/defaultOrigin, react-markdown urlTransform or disallowedElements img) and set a CSP img-src allowlist.",
+      "see": "recon-and-methodology.md",
+      "examples": {
+        "path": "components/chat/message.tsx",
+        "bad": "import ReactMarkdown from 'react-markdown';\nimport { useChat } from '@ai-sdk/react';\nexport function Msg({ m }) { return <ReactMarkdown>{m.content}</ReactMarkdown>; }",
+        "good": "import ReactMarkdown from 'react-markdown';\nimport { useChat } from '@ai-sdk/react';\nexport function Msg({ m }) { return <ReactMarkdown disallowedElements={['img']}>{m.content}</ReactMarkdown>; }"
+      }
+    }
+  ]
+}

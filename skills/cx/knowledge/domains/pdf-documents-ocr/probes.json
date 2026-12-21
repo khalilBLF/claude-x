@@ -1,0 +1,187 @@
+{
+  "domain": "pdf-documents-ocr",
+  "probes": [
+    {
+      "id": "pdfjs-dist-vulnerable",
+      "severity": "high",
+      "files": "(^|\\/)package\\.json$",
+      "match": "\"pdfjs-dist\"\\s*:\\s*\"[~^=]?([0-3]\\.\\d|4\\.[01]\\.\\d|4\\.2\\.([0-9]|[1-5]\\d|6[0-6])\\b)",
+      "message": "pdfjs-dist below 4.2.67 runs attacker JavaScript from a crafted PDF font (CVE-2024-4367) in your page's origin.",
+      "fix": "Upgrade pdfjs-dist (current 6.x) and pass isEvalSupported: false; serve user PDFs from a sandboxed origin.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "web/package.json",
+        "bad": "{\n  \"dependencies\": {\n    \"pdfjs-dist\": \"^3.11.174\"\n  }\n}",
+        "good": "{\n  \"dependencies\": {\n    \"pdfjs-dist\": \"^6.5.438\"\n  }\n}"
+      }
+    },
+    {
+      "id": "pdfjs-eval-supported",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|vue|svelte)$",
+      "match": "isEvalSupported\\s*:\\s*true",
+      "message": "pdf.js is told it may use eval for font rendering, the path CVE-2024-4367 abused to run script from a hostile PDF.",
+      "fix": "Set isEvalSupported: false (or leave the current default) and keep pdfjs-dist up to date.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/viewer.ts",
+        "bad": "const doc = await pdfjsLib.getDocument({ url, isEvalSupported: true }).promise;",
+        "good": "const doc = await pdfjsLib.getDocument({ url, isEvalSupported: false }).promise;"
+      }
+    },
+    {
+      "id": "weasyprint-untrusted-no-fetcher",
+      "severity": "high",
+      "files": "\\.py$",
+      "when": "weasyprint",
+      "match": "HTML\\(\\s*string\\s*=\\s*[^)\\n]{0,120}(request\\.|form\\[|form\\.get|body|user_html|payload)",
+      "unless": "url_fetcher|URLFetcher",
+      "message": "User-influenced HTML goes to WeasyPrint without a restricted URL fetcher: <img src=file:///etc/passwd> or internal URLs end up in the PDF (SSRF, file read).",
+      "fix": "Pass a url_fetcher that allows only data: and your static asset dir, set base_url, escape user fields in a template, keep WeasyPrint >= 70.",
+      "see": "pdf-generation.md",
+      "examples": {
+        "path": "app/invoices.py",
+        "bad": "from weasyprint import HTML\npdf = HTML(string=request.form['html']).write_pdf()",
+        "good": "from weasyprint import HTML\npdf = HTML(string=render('invoice.html', data=form_data), base_url=STATIC, url_fetcher=safe_fetcher).write_pdf()"
+      }
+    },
+    {
+      "id": "chromium-pdf-from-request-html",
+      "severity": "high",
+      "files": "\\.(m?[jt]s)$",
+      "match": "\\.setContent\\(\\s*(req|request|ctx\\.request)\\.(body|query)",
+      "unless": "\\.route\\(|setRequestInterception\\(",
+      "message": "Request HTML is loaded into a server-side browser with network access: it can read internal services and cloud metadata and embed them in the PDF.",
+      "fix": "Render a server template with escaped fields; block all requests except your asset origin via page.route; disable JavaScript; add a timeout.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "src/pdf/render.ts",
+        "bad": "await page.setContent(req.body.html);\nconst pdf = await page.pdf({ format: 'A4', printBackground: true });",
+        "good": "await page.route('**/*', r => r.request().url().startsWith(ASSETS) ? r.continue() : r.abort());\nawait page.setContent(renderInvoice(order));\nconst pdf = await page.pdf({ format: 'A4', printBackground: true });"
+      }
+    },
+    {
+      "id": "arabic-double-shaping",
+      "severity": "medium",
+      "files": "\\.py$",
+      "when": "weasyprint|typst|playwright|set_text_shaping|uharfbuzz",
+      "match": "\\barabic_reshaper\\.reshape\\(|\\bget_display\\(",
+      "message": "Arabic is pre-shaped/reordered and then fed to an engine that shapes itself: letters come out reversed or in isolated forms, and copy-paste breaks.",
+      "fix": "Pass logical Unicode text straight to WeasyPrint, Typst, Chromium or ReportLab/fpdf2 shaping; use reshaper+bidi only for engines without shaping.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "reports/build.py",
+        "bad": "import arabic_reshaper\nfrom weasyprint import HTML\nname = arabic_reshaper.reshape(customer.name)\nHTML(string=tpl.render(name=name)).write_pdf(out)",
+        "good": "from weasyprint import HTML\nHTML(string=tpl.render(name=customer.name)).write_pdf(out)"
+      }
+    },
+    {
+      "id": "pdf-lib-arabic-text",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?)$",
+      "when": "pdf-lib",
+      "match": "drawText\\(\\s*['\"`][^'\"`\\n]{0,120}[\\u0600-\\u06FF]",
+      "message": "pdf-lib draws glyphs without shaping or bidi: Arabic text comes out as disconnected letters in the wrong order.",
+      "fix": "Render Arabic with a shaping engine (Chromium page.pdf, Typst, WeasyPrint) and use pdf-lib only to merge or stamp the result.",
+      "see": "pdf-generation.md",
+      "examples": {
+        "path": "src/receipt.ts",
+        "bad": "import { PDFDocument } from 'pdf-lib';\npage.drawText('شكرا لزيارتكم', { x: 50, y: 700, font });",
+        "good": "import { PDFDocument } from 'pdf-lib';\npage.drawText('Thank you', { x: 50, y: 700, font });"
+      }
+    },
+    {
+      "id": "wkhtmltopdf-unmaintained",
+      "severity": "medium",
+      "files": "\\.(py|m?[jt]s)$",
+      "match": "^\\s*(import\\s+pdfkit\\b|from\\s+pdfkit\\s+import)|require\\(\\s*['\"](wkhtmltopdf|node-wkhtmltopdf)['\"]\\s*\\)|enable-local-file-access",
+      "message": "wkhtmltopdf (Python pdfkit wraps it) is unmaintained on an old WebKit with known SSRF/local file read issues and poor Arabic and CSS support.",
+      "fix": "Move to Playwright Chromium page.pdf, WeasyPrint or Typst; never pass enable-local-file-access with user-influenced HTML.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "app/pdf.py",
+        "bad": "import pdfkit\npdfkit.from_string(html, 'out.pdf')",
+        "good": "from weasyprint import HTML\nHTML(string=html, base_url=STATIC, url_fetcher=safe_fetcher).write_pdf('out.pdf')"
+      }
+    },
+    {
+      "id": "tesseract-default-lang-arabic",
+      "severity": "low",
+      "files": "\\.py$",
+      "when": "[\\u0600-\\u06FF]|arabic|\\bara\\b",
+      "flags": "i",
+      "match": "image_to_(string|data|pdf_or_hocr)\\(\\s*[\\w.\\[\\]]+\\s*\\)",
+      "message": "pytesseract call without lang= in Arabic-handling code: Tesseract defaults to English and returns Latin junk for Arabic text.",
+      "fix": "Pass lang='ara' (plus 'fra'/'eng' only if present), install tessdata_best Arabic, feed 300 DPI images, and pick --psm explicitly.",
+      "see": "parsing-ocr-docai.md",
+      "examples": {
+        "path": "ocr/read_ids.py",
+        "bad": "# Arabic ID cards\ntext = pytesseract.image_to_string(img)",
+        "good": "# Arabic ID cards\ntext = pytesseract.image_to_string(img, lang='ara', config='--oem 1 --psm 6')"
+      }
+    },
+    {
+      "id": "pyhanko-not-pades",
+      "severity": "low",
+      "files": "\\.py$",
+      "when": "pyhanko",
+      "match": "PdfSignatureMetadata\\(",
+      "unless": "subfilter",
+      "message": "pyHanko signature without a subfilter defaults to adbe.pkcs7.detached, not PAdES: eIDAS baseline profiles and LTV via DSS expect PAdES.",
+      "fix": "Set subfilter=SigSeedSubFilter.PADES, add an RFC 3161 timestamper, and embed_validation_info/use_pades_lta for long-term validation.",
+      "see": "forms-signatures-redaction.md",
+      "examples": {
+        "path": "sign/service.py",
+        "bad": "from pyhanko.sign import signers\nmeta = signers.PdfSignatureMetadata(field_name='Signature1')",
+        "good": "from pyhanko.sign import signers\nfrom pyhanko.sign.fields import SigSeedSubFilter\nmeta = signers.PdfSignatureMetadata(field_name='Signature1', subfilter=SigSeedSubFilter.PADES)"
+      }
+    },
+    {
+      "id": "browser-pdf-no-print-background",
+      "severity": "low",
+      "files": "\\.(m?[jt]s)$",
+      "when": "playwright|puppeteer",
+      "match": "\\bpage\\.pdf\\(\\s*(\\{[^}]{0,300}\\})?\\s*\\)",
+      "unless": "printBackground",
+      "message": "Chromium PDF without printBackground drops background colors and images: table stripes, totals boxes and logos on colored bands vanish.",
+      "fix": "Pass printBackground: true and preferCSSPageSize: true, and set @page size/margins in CSS.",
+      "see": "pdf-generation.md",
+      "examples": {
+        "path": "src/export.ts",
+        "bad": "import { chromium } from 'playwright';\nconst pdf = await page.pdf({ format: 'A4' });",
+        "good": "import { chromium } from 'playwright';\nconst pdf = await page.pdf({ format: 'A4', printBackground: true, preferCSSPageSize: true });"
+      }
+    },
+    {
+      "id": "pymupdf-redaction-not-applied",
+      "severity": "high",
+      "files": "\\.py$",
+      "when": "\\bfitz\\b|pymupdf",
+      "match": "\\.add_redact_annot\\(",
+      "unless": "apply_redactions\\(",
+      "message": "Redaction annotations are added but never applied: the text under the black boxes stays in the file and is extractable or searchable.",
+      "fix": "Call page.apply_redactions() on every page after adding the annotations, save to a new file with garbage collection, then assert the text is gone.",
+      "see": "forms-signatures-redaction.md",
+      "examples": {
+        "path": "docs/redact.py",
+        "bad": "import pymupdf\nfor r in page.search_for(nid):\n    page.add_redact_annot(r, fill=(0, 0, 0))\ndoc.save(out)\n",
+        "good": "import pymupdf\nfor r in page.search_for(nid):\n    page.add_redact_annot(r, fill=(0, 0, 0))\npage.apply_redactions()\ndoc.save(out, garbage=4, deflate=True)\n"
+      }
+    },
+    {
+      "id": "pdfjs-worker-unversioned-cdn",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|vue|svelte|html)$",
+      "when": "pdfjs|pdf\\.js|react-pdf|GlobalWorkerOptions",
+      "match": "workerSrc\\s*=\\s*['\"`](?:https?:)?//[^'\"`\\n]{0,200}pdfjs-dist(?:@latest)?/",
+      "message": "pdf.js worker loaded from an unversioned CDN URL: when the CDN moves to a new release, the API and worker versions differ and every PDF fails to load.",
+      "fix": "Bundle the worker from the installed package (new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url)) or pin the CDN path to pdfjs.version.",
+      "see": "parsing-ocr-docai.md",
+      "examples": {
+        "path": "src/viewer.ts",
+        "bad": "import * as pdfjs from 'pdfjs-dist';\npdfjs.GlobalWorkerOptions.workerSrc = 'https://cdn.jsdelivr.net/npm/pdfjs-dist/build/pdf.worker.min.mjs';\n",
+        "good": "import * as pdfjs from 'pdfjs-dist';\npdfjs.GlobalWorkerOptions.workerSrc = new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url).toString();\n"
+      }
+    }
+  ]
+}

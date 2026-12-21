@@ -1,0 +1,184 @@
+{
+  "domain": "kubernetes-platform",
+  "probes": [
+    {
+      "id": "k8s-no-resource-requests",
+      "severity": "medium",
+      "files": "\\.ya?ml$",
+      "when": "^kind:[ \\t]*(Deployment|StatefulSet|DaemonSet|Job|CronJob|Pod|ReplicaSet)\\b",
+      "match": "^[ \\t]*containers:[ \\t]*$",
+      "unless": "\\brequests:|\\blimits:|\\.Values\\.[\\w.]*[rR]esources|resources:[ \\t]*\\{\\{|include \"[\\w.-]*resources",
+      "message": "Workload has no resource requests: it is BestEffort (evicted first), the scheduler packs blind, and HPA/node autoscaling cannot work.",
+      "fix": "Set resources.requests cpu and memory from measured p95 usage (+15-30 %); memory limit = request for critical pods.",
+      "see": "scheduling-autoscaling.md",
+      "examples": {
+        "path": "k8s/api/deployment.yaml",
+        "bad": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: api\nspec:\n  template:\n    spec:\n      containers:\n        - name: api\n          image: ghcr.io/acme/api:1.4.2",
+        "good": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: api\nspec:\n  template:\n    spec:\n      containers:\n        - name: api\n          image: ghcr.io/acme/api:1.4.2\n          resources:\n            requests:\n              cpu: 250m\n              memory: 512Mi\n            limits:\n              memory: 512Mi"
+      }
+    },
+    {
+      "id": "k8s-removed-api-version",
+      "severity": "medium",
+      "files": "\\.ya?ml$",
+      "match": "^apiVersion:[ \\t]*[\"']?(?:(?:extensions/v1beta1|apps/v1beta[12]|policy/v1beta1|batch/v1beta1|autoscaling/v2beta[12]|rbac\\.authorization\\.k8s\\.io/v1beta1|apiextensions\\.k8s\\.io/v1beta1|flowcontrol\\.apiserver\\.k8s\\.io/v1beta[123]|discovery\\.k8s\\.io/v1beta1|node\\.k8s\\.io/v1beta1|events\\.k8s\\.io/v1beta1)[\"']?[ \\t]*$|(?:networking\\.k8s\\.io/v1beta1[\"']?[ \\t]*\\n(?:[^\\n]{0,200}\\n){0,3}?kind:[ \\t]*Ingress(?:Class)?|admissionregistration\\.k8s\\.io/v1beta1[\"']?[ \\t]*\\n(?:[^\\n]{0,200}\\n){0,3}?kind:[ \\t]*(?:Validating|Mutating)WebhookConfiguration|storage\\.k8s\\.io/v1beta1[\"']?[ \\t]*\\n(?:[^\\n]{0,200}\\n){0,3}?kind:[ \\t]*(?:CSIDriver|CSINode|StorageClass|VolumeAttachment|CSIStorageCapacity)|scheduling\\.k8s\\.io/v1beta1[\"']?[ \\t]*\\n(?:[^\\n]{0,200}\\n){0,3}?kind:[ \\t]*PriorityClass|certificates\\.k8s\\.io/v1beta1[\"']?[ \\t]*\\n(?:[^\\n]{0,200}\\n){0,3}?kind:[ \\t]*CertificateSigningRequest|coordination\\.k8s\\.io/v1beta1[\"']?[ \\t]*\\n(?:[^\\n]{0,200}\\n){0,3}?kind:[ \\t]*Lease\\b))",
+      "unless": "\\.Capabilities\\.APIVersions\\.Has|capabilities\\.[\\w.]*supported|semverCompare",
+      "message": "API version removed from Kubernetes: apply fails with 'no matches for kind', and Helm releases holding it cannot upgrade or roll back.",
+      "fix": "Move to the GA version (policy/v1, batch/v1, autoscaling/v2, networking.k8s.io/v1, apps/v1 ...); check with pluto; run helm mapkubeapis on old releases.",
+      "see": "cluster-upgrades.md",
+      "examples": {
+        "path": "k8s/api/hpa.yaml",
+        "bad": "apiVersion: autoscaling/v2beta2\nkind: HorizontalPodAutoscaler\nmetadata:\n  name: api",
+        "good": "apiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler\nmetadata:\n  name: api"
+      }
+    },
+    {
+      "id": "k8s-pdb-blocks-drain",
+      "severity": "medium",
+      "files": "\\.ya?ml$",
+      "when": "^kind:[ \\t]*PodDisruptionBudget\\b",
+      "match": "^[ \\t]*maxUnavailable:[ \\t]*[\"']?0%?[\"']?[ \\t]*$|^[ \\t]*minAvailable:[ \\t]*[\"']?100%[\"']?[ \\t]*$",
+      "message": "PodDisruptionBudget allows zero voluntary disruptions: node drains, cluster upgrades and autoscaler consolidation hang forever.",
+      "fix": "Allow one disruption (maxUnavailable: 1) and run 2+ replicas spread across nodes/zones instead of forbidding eviction.",
+      "see": "cluster-upgrades.md",
+      "examples": {
+        "path": "k8s/api/pdb.yaml",
+        "bad": "apiVersion: policy/v1\nkind: PodDisruptionBudget\nmetadata:\n  name: api\nspec:\n  maxUnavailable: 0\n  selector:\n    matchLabels:\n      app: api",
+        "good": "apiVersion: policy/v1\nkind: PodDisruptionBudget\nmetadata:\n  name: api\nspec:\n  maxUnavailable: 1\n  selector:\n    matchLabels:\n      app: api"
+      }
+    },
+    {
+      "id": "k8s-replicas-fight-autoscaler",
+      "severity": "medium",
+      "files": "\\.ya?ml$",
+      "when": "^kind:[ \\t]*(?:HorizontalPodAutoscaler|ScaledObject)\\b",
+      "match": "^kind:[ \\t]*(?:Deployment|StatefulSet)\\b(?:\\n(?!---)[^\\n]*){0,40}?\\n[ \\t]+replicas:[ \\t]*\\d+",
+      "message": "Deployment pins replicas while an HPA/KEDA scales it: every GitOps sync or kubectl apply resets the count, causing scale flapping under load.",
+      "fix": "Remove spec.replicas from the managed manifest (the autoscaler owns it), or ignore /spec/replicas in Argo CD ignoreDifferences.",
+      "see": "scheduling-autoscaling.md",
+      "examples": {
+        "path": "k8s/worker/all.yaml",
+        "bad": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: worker\nspec:\n  replicas: 3\n  template: {}\n---\napiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler\nmetadata:\n  name: worker",
+        "good": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: worker\nspec:\n  template: {}\n---\napiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler\nmetadata:\n  name: worker"
+      }
+    },
+    {
+      "id": "k8s-cronjob-overlap-allowed",
+      "severity": "low",
+      "files": "\\.ya?ml$",
+      "match": "^kind:[ \\t]*CronJob\\b",
+      "unless": "\\bconcurrencyPolicy:",
+      "message": "CronJob uses the default concurrencyPolicy Allow: a run slower than its schedule overlaps the next one (double emails, double charges, lock fights).",
+      "fix": "Set concurrencyPolicy: Forbid (or Replace), startingDeadlineSeconds, activeDeadlineSeconds and an explicit timeZone; make the job idempotent.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "k8s/jobs/report.yaml",
+        "bad": "apiVersion: batch/v1\nkind: CronJob\nmetadata:\n  name: report\nspec:\n  schedule: \"*/5 * * * *\"",
+        "good": "apiVersion: batch/v1\nkind: CronJob\nmetadata:\n  name: report\nspec:\n  schedule: \"*/5 * * * *\"\n  timeZone: Africa/Algiers\n  concurrencyPolicy: Forbid\n  startingDeadlineSeconds: 120"
+      }
+    },
+    {
+      "id": "k8s-plain-secret-in-git",
+      "severity": "high",
+      "files": "\\.ya?ml$",
+      "when": "^(?:data|stringData):[ \\t]*\\n[ \\t]+[\\w.-]+:[ \\t]*[\"']?[^\\s\"'{$][^\\n]*",
+      "match": "^kind:[ \\t]*Secret[ \\t]*$",
+      "unless": "^sops:|ENC\\[AES256_GCM|\\{\\{|\\$\\{",
+      "message": "Kubernetes Secret with literal values committed to git: base64 is not encryption, anyone with repo access (and every fork/clone) has the secret.",
+      "fix": "Rotate it, then use External Secrets Operator, SOPS-encrypted files or Sealed Secrets; keep only references in git.",
+      "see": "gitops-helm-operators.md",
+      "examples": {
+        "path": "k8s/shop/db-secret.yaml",
+        "bad": "apiVersion: v1\nkind: Secret\nmetadata:\n  name: db\ntype: Opaque\nstringData:\n  username: shop-app\n  host: db.internal",
+        "good": "apiVersion: external-secrets.io/v1\nkind: ExternalSecret\nmetadata:\n  name: db\nspec:\n  secretStoreRef:\n    name: aws\n    kind: ClusterSecretStore\n  target:\n    name: db\n  data:\n    - secretKey: password\n      remoteRef:\n        key: prod/shop/db"
+      }
+    },
+    {
+      "id": "k8s-rbac-wildcard-or-escalation",
+      "severity": "high",
+      "files": "\\.ya?ml$",
+      "when": "^kind:[ \\t]*(?:Cluster)?Role[ \\t]*$",
+      "match": "^[ \\t]*(?:-[ \\t]+)?(?:verbs|resources):[ \\t]*\\[[^\\]\\n]*[\"']\\*[\"'][^\\]\\n]*\\]|^[ \\t]*(?:-[ \\t]+)?(?:verbs|resources):[ \\t]*\\n[ \\t]*-[ \\t]*[\"']\\*[\"']|^[ \\t]*(?:-[ \\t]+)?verbs:[ \\t]*\\[[^\\]\\n]*\\b(?:escalate|bind|impersonate)\\b",
+      "message": "Role grants '*' verbs/resources or escalate/bind/impersonate: whoever holds it can become cluster-admin or read every secret.",
+      "fix": "List exact apiGroups, resources and verbs; drop escalate/bind/impersonate; aggregate onto view/edit for CRDs; review with kubectl auth can-i --list.",
+      "see": "gitops-helm-operators.md",
+      "examples": {
+        "path": "k8s/rbac/ci-deployer.yaml",
+        "bad": "apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRole\nmetadata:\n  name: ci-deployer\nrules:\n  - apiGroups: [\"apps\"]\n    resources: [\"*\"]\n    verbs: [\"*\"]",
+        "good": "apiVersion: rbac.authorization.k8s.io/v1\nkind: Role\nmetadata:\n  name: ci-deployer\n  namespace: shop\nrules:\n  - apiGroups: [\"apps\"]\n    resources: [\"deployments\"]\n    verbs: [\"get\", \"list\", \"patch\"]"
+      }
+    },
+    {
+      "id": "helm-random-value-in-template",
+      "severity": "medium",
+      "files": "(^|/)templates/[^/]+\\.(ya?ml|tpl)$",
+      "match": "\\{\\{-?[^}\\n]{0,120}\\b(?:randAlphaNum|randAlpha|randNumeric|randAscii|uuidv4)\\b",
+      "unless": "\\blookup[ \\t]+\"v1\"[ \\t]+\"Secret\"|common\\.secrets\\.(?:passwords\\.manage|lookup)|getValueFromSecret",
+      "message": "Template generates a random value on every render: each helm upgrade rotates the secret (breaking clients) and GitOps never converges.",
+      "fix": "Reuse the existing value with lookup (empty under helm template/Argo CD), take it from values, or create it with External Secrets/a one-time job.",
+      "see": "gitops-helm-operators.md",
+      "examples": {
+        "path": "charts/shop/templates/secret.yaml",
+        "bad": "apiVersion: v1\nkind: Secret\nmetadata:\n  name: {{ .Release.Name }}-auth\nstringData:\n  session-key: {{ randAlphaNum 32 | quote }}",
+        "good": "{{- $old := lookup \"v1\" \"Secret\" .Release.Namespace (printf \"%s-auth\" .Release.Name) }}\napiVersion: v1\nkind: Secret\nmetadata:\n  name: {{ .Release.Name }}-auth\ndata:\n  session-key: {{ required \"existing secret or value\" (dig \"data\" \"session-key\" .Values.sessionKey $old) }}"
+      }
+    },
+    {
+      "id": "kustomize-commonlabels",
+      "severity": "medium",
+      "files": "(^|/)kustomization\\.ya?ml$",
+      "match": "^commonLabels:",
+      "message": "commonLabels also rewrites selectors: adding a label to a live Deployment fails with 'field is immutable' (and it is deprecated in Kustomize).",
+      "fix": "Use labels: with pairs: {...} and includeSelectors: false for new labels; change selectors only by creating a new workload.",
+      "see": "gitops-helm-operators.md",
+      "examples": {
+        "path": "deploy/overlays/prod/kustomization.yaml",
+        "bad": "resources:\n  - ../../base\ncommonLabels:\n  team: payments",
+        "good": "resources:\n  - ../../base\nlabels:\n  - pairs:\n      team: payments\n    includeSelectors: false"
+      }
+    },
+    {
+      "id": "ingress-nginx-annotation",
+      "severity": "medium",
+      "files": "\\.ya?ml$",
+      "match": "^[ \\t]*[\"']?nginx\\.ingress\\.kubernetes\\.io/(?!(?:configuration|server|stream)-snippet\\b)[\\w-]+[\"']?:",
+      "message": "Config depends on community ingress-nginx, retired in March 2026: no more releases or security fixes for an internet-facing component.",
+      "fix": "Migrate to Gateway API (HTTPRoute + filters) on a maintained controller; draft with ingress2gateway and map each annotation by hand.",
+      "see": "networking-storage.md",
+      "examples": {
+        "path": "k8s/shop/ingress.yaml",
+        "bad": "apiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata:\n  name: shop\n  annotations:\n    nginx.ingress.kubernetes.io/rewrite-target: /",
+        "good": "apiVersion: gateway.networking.k8s.io/v1\nkind: HTTPRoute\nmetadata:\n  name: shop\nspec:\n  parentRefs:\n    - name: public\n      namespace: gateway-system"
+      }
+    },
+    {
+      "id": "ingress-nginx-snippet-annotation",
+      "severity": "high",
+      "files": "\\.ya?ml$",
+      "match": "^[ \\t]*[\"']?nginx\\.ingress\\.kubernetes\\.io/(?:configuration|server|stream)-snippet[\"']?:",
+      "message": "Snippet annotation injects raw NGINX config: the source of critical ingress-nginx CVEs, on a controller that no longer gets fixes.",
+      "fix": "Remove snippets; express the need as Gateway API filters or controller policies (headers, redirects, auth), then migrate off ingress-nginx.",
+      "see": "networking-storage.md",
+      "examples": {
+        "path": "k8s/shop/ingress.yaml",
+        "bad": "metadata:\n  annotations:\n    nginx.ingress.kubernetes.io/configuration-snippet: |\n      more_set_headers \"X-Frame-Options: DENY\";",
+        "good": "rules:\n  - filters:\n      - type: ResponseHeaderModifier\n        responseHeaderModifier:\n          set:\n            - name: X-Frame-Options\n              value: DENY"
+      }
+    },
+    {
+      "id": "kube-proxy-ipvs-mode",
+      "severity": "medium",
+      "files": "\\.(ya?ml|conf|json)$",
+      "when": "KubeProxyConfiguration|kube-proxy",
+      "match": "^[ \\t]*[\"']?mode[\"']?[ \\t]*:[ \\t]*[\"']?ipvs\\b|--proxy-mode[= ]ipvs\\b",
+      "message": "kube-proxy runs in IPVS mode: deprecated since 1.35 and scheduled for removal in 1.40; it also never implemented every Service edge case.",
+      "fix": "Plan the move to mode: nftables (GA since 1.33; kernel 5.13+) or iptables, test Services, NodePorts and externalTrafficPolicy, then roll node pools.",
+      "see": "cluster-upgrades.md",
+      "examples": {
+        "path": "cluster/kube-proxy-config.yaml",
+        "bad": "apiVersion: kubeproxy.config.k8s.io/v1alpha1\nkind: KubeProxyConfiguration\nmode: ipvs\nipvs:\n  scheduler: rr",
+        "good": "apiVersion: kubeproxy.config.k8s.io/v1alpha1\nkind: KubeProxyConfiguration\nmode: nftables"
+      }
+    }
+  ]
+}

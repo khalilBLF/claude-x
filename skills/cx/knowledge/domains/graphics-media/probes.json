@@ -1,0 +1,182 @@
+{
+  "domain": "graphics-media",
+  "probes": [
+    {
+      "id": "remotion-nondeterministic-render",
+      "severity": "medium",
+      "files": "\\.[jt]sx?$",
+      "when": "from\\s+['\"]remotion['\"]",
+      "match": "\\bMath\\.random\\(\\)|\\bDate\\.now\\(\\)",
+      "message": "Math.random()/Date.now() in a Remotion component: frames render in parallel and out of order, so the video flickers and differs from Studio.",
+      "fix": "Derive everything from useCurrentFrame(); use random('seed') from remotion for stable randomness and props or calculateMetadata for times.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/scenes/Particles.tsx",
+        "bad": "import {useCurrentFrame} from 'remotion';\nexport const P = () => { const x = Math.random() * 1080; return <div style={{left: x}} />; };",
+        "good": "import {random, useCurrentFrame} from 'remotion';\nexport const P = () => { const x = random('p1') * 1080; return <div style={{left: x}} />; };"
+      }
+    },
+    {
+      "id": "remotion-plain-media-tag",
+      "severity": "medium",
+      "files": "\\.[jt]sx$",
+      "when": "from\\s+['\"]remotion['\"]",
+      "match": "<(img|video|audio)\\b",
+      "message": "Plain <img>/<video>/<audio> in a composition: Remotion does not wait for them, so frames render half-loaded and audio is dropped.",
+      "fix": "Use <Img> from remotion and <Video>/<Audio> from @remotion/media with staticFile() sources.",
+      "see": "remotion-video.md",
+      "examples": {
+        "path": "src/scenes/Intro.tsx",
+        "bad": "import {AbsoluteFill, staticFile} from 'remotion';\nexport const Intro = () => <AbsoluteFill><img src={staticFile('logo.png')} /></AbsoluteFill>;",
+        "good": "import {AbsoluteFill, Img, staticFile} from 'remotion';\nexport const Intro = () => <AbsoluteFill><Img src={staticFile('logo.png')} /></AbsoluteFill>;"
+      }
+    },
+    {
+      "id": "remotion-version-range",
+      "severity": "medium",
+      "files": "(^|/)package\\.json$",
+      "match": "\"(remotion|@remotion/[\\w-]+)\"\\s*:\\s*\"[\\^~]",
+      "message": "Remotion packages use ^/~ ranges: installs drift to different versions and rendering fails with a version mismatch error.",
+      "fix": "Pin remotion and every @remotion/* to the same exact version; upgrade them together with npx remotion upgrade.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "package.json",
+        "bad": "{\n  \"dependencies\": {\n    \"remotion\": \"4.0.550\",\n    \"@remotion/media\": \"^4.0.550\"\n  }\n}",
+        "good": "{\n  \"dependencies\": {\n    \"remotion\": \"4.0.550\",\n    \"@remotion/media\": \"4.0.550\"\n  }\n}"
+      }
+    },
+    {
+      "id": "ffmpeg-shell-string",
+      "severity": "high",
+      "files": "\\.(m?[jt]s|py)$",
+      "match": "\\bexec(?:Sync)?\\(\\s*`[^`]{0,40}ffmpeg[^`]{0,400}\\$\\{|\\bexec(?:Sync)?\\(\\s*['\"][^'\"\\n]{0,40}ffmpeg[^'\"\\n]{0,300}['\"]\\s*\\+|\\bos\\.system\\(\\s*f?[\"'][^\"'\\n]{0,40}ffmpeg[^\\n]{0,300}(?:[\"']\\s*(?:\\+|%|\\.format\\()|\\{)|\\bsubprocess\\.\\w+\\(\\s*f[\"'][^\\n]{0,40}ffmpeg[^\\n]{0,300}shell\\s*=\\s*True|\\bsubprocess\\.\\w+\\(\\s*[\"'][^\"'\\n]{0,40}ffmpeg[^\\n]{0,300}[\"']\\s*(?:%|\\.format\\(|\\+)[^\\n]{0,300}shell\\s*=\\s*True",
+      "message": "ffmpeg command built as a shell string from variables: a filename like `x;rm -rf ~` or `$(...)` runs commands on the render server.",
+      "fix": "Call execFile/spawn (Node) or subprocess.run([...]) (Python) with an argument array, no shell; put user text in a file (textfile=, ASS) instead of the filtergraph.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "src/render/transcode.ts",
+        "bad": "execSync(`ffmpeg -i ${input} -c:v libx264 ${output}`);",
+        "good": "execFileSync('ffmpeg', ['-i', input, '-c:v', 'libx264', output]);"
+      }
+    },
+    {
+      "id": "loudnorm-single-pass",
+      "severity": "medium",
+      "files": "\\.(sh|bash|m?[jt]s|py)$",
+      "match": "loudnorm=I=-?\\d",
+      "unless": "measured_I|print_format\\s*=\\s*json|print_format=json",
+      "message": "One-pass loudnorm runs in dynamic mode: volume pumps on music and the result misses the LUFS target.",
+      "fix": "Two passes: measure with print_format=json, then apply with measured_I/TP/LRA/thresh and linear=true, then -ar 48000.",
+      "see": "ffmpeg-recipes.md",
+      "examples": {
+        "path": "scripts/master.sh",
+        "bad": "ffmpeg -i mix.wav -af loudnorm=I=-14:TP=-1:LRA=11 -ar 48000 out.wav",
+        "good": "ffmpeg -i mix.wav -af loudnorm=I=-14:TP=-1:LRA=11:print_format=json -f null -\n# second pass with measured_I/measured_TP/measured_LRA/measured_thresh and linear=true"
+      }
+    },
+    {
+      "id": "pillow-bomb-limit-disabled",
+      "severity": "high",
+      "files": "\\.(py|m?[jt]s)$",
+      "match": "\\bImage\\.MAX_IMAGE_PIXELS\\s*=\\s*None\\b|\\bsharp\\([^;]{0,300}?(?:limitInputPixels\\s*:\\s*(?:false|0)\\b|unlimited\\s*:\\s*true\\b)",
+      "message": "Decompression-bomb guard switched off (Pillow MAX_IMAGE_PIXELS=None, sharp limitInputPixels false/0 or unlimited): one tiny upload can exhaust RAM.",
+      "fix": "Keep a pixel cap sized for your uploads (e.g. 40e6): Image.MAX_IMAGE_PIXELS = 40_000_000; sharp(buf, { limitInputPixels: 40e6 }).",
+      "see": "image-pipelines.md",
+      "examples": {
+        "path": "app/images.py",
+        "bad": "from PIL import Image\nImage.MAX_IMAGE_PIXELS = None",
+        "good": "from PIL import Image\nImage.MAX_IMAGE_PIXELS = 40_000_000"
+      }
+    },
+    {
+      "id": "opencv-bgr-into-rgb-consumer",
+      "severity": "low",
+      "files": "\\.py$",
+      "match": "\\b(Image\\.fromarray|plt\\.imshow|imshow)\\(\\s*cv2\\.imread\\(",
+      "message": "cv2.imread returns BGR; handing it straight to Pillow or Matplotlib swaps red and blue.",
+      "fix": "Convert first: cv2.cvtColor(cv2.imread(path), cv2.COLOR_BGR2RGB), and check imread did not return None.",
+      "see": "image-pipelines.md",
+      "examples": {
+        "path": "tools/preview.py",
+        "bad": "img = Image.fromarray(cv2.imread(path))",
+        "good": "img = Image.fromarray(cv2.cvtColor(cv2.imread(path), cv2.COLOR_BGR2RGB))"
+      }
+    },
+    {
+      "id": "three-legacy-color-encoding",
+      "severity": "medium",
+      "files": "\\.[jt]sx?$",
+      "when": "from\\s+['\"]three['\"]|require\\(['\"]three['\"]\\)|@react-three/fiber",
+      "match": "\\b(outputEncoding|sRGBEncoding|LinearEncoding)\\b|\\.encoding\\s*=\\s*(THREE\\.)?\\w*Encoding\\b",
+      "message": "three.js colour API from before r152 (encoding/outputEncoding/sRGBEncoding): current releases ignore or lack it, so colours look washed out or dark.",
+      "fix": "Use texture.colorSpace = THREE.SRGBColorSpace for colour maps and renderer.outputColorSpace (sRGB by default); keep data textures linear.",
+      "see": "webgl-webgpu-shaders.md",
+      "examples": {
+        "path": "src/scene/textures.ts",
+        "bad": "import * as THREE from 'three';\nconst tex = loader.load('albedo.jpg');\ntex.encoding = THREE.sRGBEncoding;",
+        "good": "import * as THREE from 'three';\nconst tex = loader.load('albedo.jpg');\ntex.colorSpace = THREE.SRGBColorSpace;"
+      }
+    },
+    {
+      "id": "upload-metadata-kept",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s)$",
+      "when": "multer|formidable|busboy|req\\.file|upload",
+      "match": "\\.(keepMetadata|withMetadata|keepExif)\\(",
+      "message": "User uploads re-encoded with their EXIF kept: GPS position, device serials and timestamps are published with the image.",
+      "fix": "Let sharp strip metadata (its default); keep only the ICC profile with keepIccProfile() or withIccProfile('srgb') when colour matters.",
+      "see": "image-pipelines.md",
+      "examples": {
+        "path": "src/routes/upload.ts",
+        "bad": "router.post('/avatar', upload.single('f'), async (req, res) => {\n  const out = await sharp(req.file.buffer, {autoOrient: true}).resize(512).withMetadata().webp().toBuffer();\n});",
+        "good": "router.post('/avatar', upload.single('f'), async (req, res) => {\n  const out = await sharp(req.file.buffer, {autoOrient: true}).resize(512).webp().toBuffer();\n});"
+      }
+    },
+    {
+      "id": "sharp-upload-no-orientation",
+      "severity": "low",
+      "files": "\\.(m?[jt]s)$",
+      "when": "multer|formidable|busboy|req\\.file",
+      "match": "\\bsharp\\(\\s*req\\.file",
+      "unless": "autoOrient|\\.rotate\\(\\s*\\)",
+      "message": "Phone uploads processed without applying EXIF orientation: once metadata is stripped the photo stays sideways.",
+      "fix": "sharp(input, { autoOrient: true }) (or .autoOrient()) before resizing.",
+      "see": "image-pipelines.md",
+      "examples": {
+        "path": "src/routes/photos.ts",
+        "bad": "const out = await sharp(req.file.buffer).resize({width: 1600, withoutEnlargement: true}).avif().toBuffer();",
+        "good": "const out = await sharp(req.file.buffer, {autoOrient: true}).resize({width: 1600, withoutEnlargement: true}).avif().toBuffer();"
+      }
+    },
+    {
+      "id": "webcodecs-frame-never-closed",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|vue|svelte)$",
+      "match": "\\bnew\\s+VideoFrame\\s*\\(|\\bnew\\s+VideoDecoder\\s*\\(",
+      "unless": "\\.close\\(\\s*\\)",
+      "message": "VideoFrame created or decoded but never closed: frames hold GPU/decoder memory, so exports stall and the tab runs out of memory.",
+      "fix": "Call frame.close() in a finally block right after encoding/drawing each frame (and in the decoder output callback); close the encoder/decoder when done.",
+      "see": "browser-media-webcodecs.md",
+      "examples": {
+        "path": "src/export/encode.ts",
+        "bad": "for (let i = 0; i < total; i++) {\n  draw(i / fps);\n  const frame = new VideoFrame(canvas, { timestamp: Math.round(i * 1e6 / fps) });\n  encoder.encode(frame, { keyFrame: i % 60 === 0 });\n}",
+        "good": "for (let i = 0; i < total; i++) {\n  draw(i / fps);\n  const frame = new VideoFrame(canvas, { timestamp: Math.round(i * 1e6 / fps) });\n  try { encoder.encode(frame, { keyFrame: i % 60 === 0 }); } finally { frame.close(); }\n}"
+      }
+    },
+    {
+      "id": "webcodecs-timestamp-in-ms",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|vue|svelte)$",
+      "when": "VideoFrame|EncodedVideoChunk|VideoEncoder|AudioData",
+      "match": "\\b(?:timestamp|duration)\\s*:\\s*[^,}\\n]{0,60}\\b1000\\b[^,}\\n]{0,30}/\\s*\\(?\\s*(?:fps|frameRate|framerate|this\\.fps)\\b",
+      "message": "WebCodecs timestamp/duration computed in milliseconds (1000 / fps): the API uses microseconds, so the exported video plays 1000x too fast or stalls.",
+      "fix": "Use microseconds: timestamp = Math.round(i * 1e6 / fps), duration = Math.round(1e6 / fps).",
+      "see": "browser-media-webcodecs.md",
+      "examples": {
+        "path": "src/export/frames.ts",
+        "bad": "const frame = new VideoFrame(canvas, { timestamp: i * 1000 / fps, duration: 1000 / fps });",
+        "good": "const frame = new VideoFrame(canvas, { timestamp: Math.round(i * 1e6 / fps), duration: Math.round(1e6 / fps) });"
+      }
+    }
+  ]
+}

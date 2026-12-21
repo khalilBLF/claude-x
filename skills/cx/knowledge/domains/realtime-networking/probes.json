@@ -1,0 +1,185 @@
+{
+  "domain": "realtime-networking",
+  "probes": [
+    {
+      "id": "token-in-socket-url",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|vue|svelte)$",
+      "match": "new\\s+(?:WebSocket|EventSource|ReconnectingWebSocket)\\(\\s*[\\x60'\"][^\\x60'\"\\n]{0,200}[?&](?:token|access_token|accessToken|jwt|auth|apikey|api_key|key|password)=|\\b(?:ws|wss|socket|sse|stream|events?)(?:Url|URL|_url|Endpoint)\\s*=\\s*[\\x60'\"][^\\x60'\"\\n]{0,200}[?&](?:token|access_token|accessToken|jwt|auth|apikey|api_key)=|\\bio\\(\\s*[^)]{0,200}\\bquery\\s*:\\s*\\{[^}]{0,120}\\b(?:token|access_token|accessToken|jwt)\\b",
+      "message": "Credential in the WebSocket/SSE URL (incl. Socket.IO `query`): it is written to proxy, CDN and server logs and lives as long as the token.",
+      "fix": "Use the session cookie (SameSite) or a one-time 30-60 s ticket; Socket.IO: pass it in `auth: { token }` (handshake packet), never `query`.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/lib/socket.ts",
+        "bad": "const ws = new WebSocket(`wss://api.example.com/ws?token=${accessToken}`);",
+        "good": "const { ticket } = await fetch('/api/ws-ticket', { method: 'POST' }).then((r) => r.json());\nconst ws = new WebSocket(`wss://api.example.com/ws?ticket=${ticket}`);"
+      }
+    },
+    {
+      "id": "ws-server-no-origin-check",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s)$",
+      "match": "new\\s+(WebSocketServer|WebSocket\\.Server)\\(\\s*\\{[^}]{0,300}\\b(port|server)\\s*[:,}]",
+      "unless": "origin|verifyClient|handleUpgrade|noServer",
+      "message": "WebSocket server accepts upgrades with no Origin or auth check: any site can open a socket with the user cookies (CSWSH) or hold resources.",
+      "fix": "Use noServer and authenticate in the upgrade handler: check Origin against an allowlist and the session before handleUpgrade.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "src/ws.ts",
+        "bad": "const wss = new WebSocketServer({ server, maxPayload: 65536 });\nwss.on('connection', (ws, req) => attach(ws, req));",
+        "good": "const wss = new WebSocketServer({ noServer: true, maxPayload: 65536 });\nserver.on('upgrade', (req, socket, head) => {\n  if (!ALLOWED.has(req.headers.origin)) return socket.destroy();\n  wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));\n});"
+      }
+    },
+    {
+      "id": "ws-default-max-payload",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s)$",
+      "match": "new\\s+(WebSocketServer|WebSocket\\.Server)\\(\\s*\\{",
+      "unless": "maxPayload",
+      "message": "ws server keeps the default maxPayload of 100 MiB: one client can make the process buffer huge frames and run out of memory.",
+      "fix": "Set maxPayload to what the protocol needs (for example 64 KiB) and schema-validate every frame; send big blobs over HTTP.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/realtime/server.ts",
+        "bad": "export const wss = new WebSocketServer({ noServer: true });",
+        "good": "export const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });"
+      }
+    },
+    {
+      "id": "reconnect-fixed-delay",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|vue|svelte)$",
+      "match": "setTimeout\\(\\s*(?:\\(\\)\\s*=>\\s*)?(?:this\\.)?\\b(?:re)?connect(?:Socket|WebSocket|Ws|Stream)?\\b(?:\\(\\))?\\s*,\\s*(?:\\d{2,6}|[A-Z][A-Z0-9_]*(?:DELAY|INTERVAL|TIMEOUT|MS))\\s*\\)",
+      "flags": "i",
+      "unless": "Math\\.random\\(|jitter|backoff",
+      "message": "Reconnect with a fixed delay: after a deploy or outage every client retries at the same instant and knocks the server over again.",
+      "fix": "Full jitter: delay = random(0, min(cap, base * 2^attempt)), base 1 s, cap 30 s; reset attempts after a stable minute; react to close codes.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "src/lib/live.ts",
+        "bad": "ws.onclose = () => {\n  setTimeout(connect, 1000);\n};",
+        "good": "ws.onclose = () => {\n  const cap = Math.min(30_000, 1000 * 2 ** attempt++);\n  setTimeout(connect, Math.random() * cap);\n};"
+      }
+    },
+    {
+      "id": "nginx-ws-no-upgrade",
+      "severity": "medium",
+      "files": "(nginx[^/]*\\.conf|\\.conf|/nginx/[^/]+|sites-(available|enabled)/[^/]+)$",
+      "match": "location\\s+[^{\\n]*(/ws|socket\\.io|websocket|/cable|/realtime|/hub)[^{\\n]*\\{(?![^}]{0,800}Upgrade)[^}]{0,800}\\}",
+      "flags": "i",
+      "message": "nginx proxies a WebSocket path without forwarding Upgrade/Connection: handshakes fail (400/426) or Socket.IO falls back to polling.",
+      "fix": "Add proxy_http_version 1.1; proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection $connection_upgrade; and a read timeout above the ping.",
+      "see": "websocket-scaling.md",
+      "examples": {
+        "path": "deploy/nginx.conf",
+        "bad": "location /ws/ {\n  proxy_pass http://app;\n}",
+        "good": "location /ws/ {\n  proxy_pass http://app;\n  proxy_http_version 1.1;\n  proxy_set_header Upgrade $http_upgrade;\n  proxy_set_header Connection $connection_upgrade;\n  proxy_read_timeout 120s;\n}"
+      }
+    },
+    {
+      "id": "webrtc-stun-only",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|vue|svelte)$",
+      "match": "iceServers\\s*:\\s*\\[(?![^\\]]{0,600}turns?:)[^\\]]{0,600}\\]",
+      "message": "ICE config has only STUN: calls fail for users behind symmetric NAT, mobile carriers or corporate firewalls that block UDP.",
+      "fix": "Add TURN over UDP 3478 and TLS 443 (turns:) with short-lived credentials fetched from your server per session.",
+      "see": "webrtc.md",
+      "examples": {
+        "path": "src/call/peer.ts",
+        "bad": "const pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });",
+        "good": "const { iceServers } = await fetch('/api/turn-credentials').then((r) => r.json());\nconst pc = new RTCPeerConnection({ iceServers });"
+      }
+    },
+    {
+      "id": "turn-static-credential",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|vue|svelte)$",
+      "match": "urls?\\s*:\\s*\\[?\\s*['\"\\x60]turns?:[^}]{0,300}credential\\s*:\\s*['\"\\x60][^'\"\\x60\\n]{3,}['\"\\x60]",
+      "message": "Static TURN username/password shipped to browsers: anyone can copy it and relay unlimited traffic (and probe your network) on your bill.",
+      "fix": "Issue time-limited TURN REST credentials (HMAC of expiry:user with the coturn static-auth-secret) from an authenticated endpoint.",
+      "see": "webrtc.md",
+      "examples": {
+        "path": "src/call/config.ts",
+        "bad": "export const iceServers = [{ urls: 'turn:turn.example.com:3478', username: 'demo', credential: 'demo1234' }];",
+        "good": "export async function iceServers() {\n  return (await fetch('/api/turn-credentials')).json();\n}"
+      }
+    },
+    {
+      "id": "ws-message-parse-unguarded",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s)$",
+      "when": "WebSocketServer|WebSocket\\.Server|\\bwss\\.on\\(\\s*['\"]connection['\"]",
+      "match": "\\.on\\(\\s*['\"]message['\"]\\s*,[^\\n]{0,120}\\n?[^\\n]{0,80}\\bJSON\\.parse\\(",
+      "unless": "\\btry\\s*\\{|safeParse|\\.catch\\(|parseMessage|decodeMessage",
+      "message": "JSON.parse on a raw WebSocket frame without try/catch: one malformed frame throws in the listener and can crash the whole server process.",
+      "fix": "Parse inside try/catch (or a schema safeParse), close the offending socket with 1007/4000 on bad input, and validate type and size before use.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/ws/server.ts",
+        "bad": "import { WebSocketServer } from 'ws';\nwss.on('connection', (ws) => {\n  ws.on('message', (data) => {\n    const msg = JSON.parse(data.toString());\n    route(ws, msg);\n  });\n});",
+        "good": "import { WebSocketServer } from 'ws';\nwss.on('connection', (ws) => {\n  ws.on('message', (data) => {\n    const r = Envelope.safeParse(decode(data));\n    if (!r.success) return ws.close(1007, 'bad_message');\n    route(ws, r.data);\n  });\n});"
+      }
+    },
+    {
+      "id": "ws-reserved-close-code",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|vue|svelte|py)$",
+      "match": "\\.close\\(\\s*(?:code\\s*=\\s*)?(?:1004|1005|1006|1015)\\b",
+      "message": "WebSocket closed with a reserved code (1004/1005/1006/1015): browsers throw InvalidAccessError and servers emit an invalid close frame.",
+      "fix": "Use 1000 (normal), 1001 (going away), 1008 (policy), 1011 (server error), 1012 (restart) or an application code 4000-4999.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/client/socket.ts",
+        "bad": "socket.close(1006, 'session expired');",
+        "good": "socket.close(4001, 'token_expired');"
+      }
+    },
+    {
+      "id": "hocuspocus-no-authentication",
+      "severity": "high",
+      "files": "^(?!(?:.*/)?(?:playground|examples?|demos?|samples?)/)(?:.*/)?[^/]+\\.(m?[jt]s)$",
+      "when": "@hocuspocus/server",
+      "match": "\\bnew\\s+(?:Server|Hocuspocus)\\s*\\(|\\bServer\\.configure\\s*\\(",
+      "unless": "onAuthenticate|onConnect\\s*[:(]",
+      "message": "Hocuspocus server without onAuthenticate: any client can open and edit any document name it guesses.",
+      "fix": "Add onAuthenticate({ token, documentName }) that verifies the token and checks access to that document; set connection read-only for viewers.",
+      "see": "crdt-sync.md",
+      "examples": {
+        "path": "server/collab.ts",
+        "bad": "import { Server } from '@hocuspocus/server';\nconst server = new Server({ port: 1234, extensions: [db] });\nserver.listen();",
+        "good": "import { Server } from '@hocuspocus/server';\nconst server = new Server({ port: 1234, extensions: [db],\n  async onAuthenticate({ token, documentName }) { await assertCanEdit(token, documentName); } });\nserver.listen();"
+      }
+    },
+    {
+      "id": "sse-no-heartbeat",
+      "severity": "low",
+      "files": "\\.(m?[jt]s|py)$",
+      "when": "text/event-stream",
+      "match": "['\"]text/event-stream['\"]",
+      "unless": "setInterval|heartbeat|ping|keepAlive|keep_alive|EventSourceResponse|sse_starlette|asyncio\\.sleep|retry:",
+      "message": "SSE endpoint with no heartbeat: proxies and load balancers close idle streams (often after 60 s) and clients silently stop receiving.",
+      "fix": "Write a comment line (': ping') every 15-25 s, send id: on events and resume from Last-Event-ID; disable proxy buffering and compression for the route.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "src/routes/events.ts",
+        "bad": "export function stream(req, res) {\n  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });\n  bus.on('update', (e) => res.write(`id: ${e.id}\\ndata: ${JSON.stringify(e)}\\n\\n`));\n}",
+        "good": "export function stream(req, res) {\n  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });\n  const t = setInterval(() => res.write(': ping\\n\\n'), 20000);\n  req.on('close', () => clearInterval(t));\n}"
+      }
+    },
+    {
+      "id": "ws-origin-check-disabled-go",
+      "severity": "high",
+      "files": "\\.go$",
+      "match": "CheckOrigin\\s*:\\s*func\\s*\\(\\s*\\w*\\s*\\*http\\.Request\\s*\\)\\s*bool\\s*\\{\\s*return\\s+true\\s*\\}|InsecureSkipVerify\\s*:\\s*true",
+      "when": "gorilla/websocket|coder/websocket|nhooyr\\.io/websocket",
+      "message": "WebSocket upgrade accepts every Origin: any website a logged-in user visits can open a socket with their cookies and read or send as them (CSWSH).",
+      "fix": "Compare r.Header.Get(\"Origin\") with an allowlist in CheckOrigin (or OriginPatterns in coder/websocket), and authenticate before Upgrade/Accept.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "internal/ws/handler.go",
+        "bad": "import \"github.com/gorilla/websocket\"\n\nvar upgrader = websocket.Upgrader{\n\tCheckOrigin: func(r *http.Request) bool { return true },\n}",
+        "good": "import \"github.com/gorilla/websocket\"\n\nvar upgrader = websocket.Upgrader{\n\tCheckOrigin: func(r *http.Request) bool { return allowedOrigins[r.Header.Get(\"Origin\")] },\n}"
+      }
+    }
+  ]
+}

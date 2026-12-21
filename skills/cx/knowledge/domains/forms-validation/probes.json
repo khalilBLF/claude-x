@@ -1,0 +1,155 @@
+{
+  "domain": "forms-validation",
+  "probes": [
+    {
+      "id": "server-action-formdata-unvalidated",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?)$",
+      "when": "['\"]use server['\"]|export\\s+const\\s+actions\\b",
+      "match": "\\b(fd|formData|form_data)\\.get\\(|\\bdata\\.get\\(\\s*['\"]|Object\\.fromEntries\\(\\s*(await\\s+)?((fd|\\w*[fF]orm[dD]ata)\\b|\\w+\\.formData\\(\\))",
+      "unless": "\\.parse\\(|safeParse|parseAsync|v\\.parse|parseWithZod|parseWithValibot|superValidate|\\.validate\\(|assert\\w*\\(",
+      "message": "Form action reads FormData without a schema, so each field can be missing, oversized or the wrong type when it reaches your logic and database.",
+      "fix": "Parse with the shared schema first (Schema.safeParse(Object.fromEntries(formData))) and use only result.data; return field errors.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "app/profile/actions.ts",
+        "bad": "'use server';\nexport async function save(fd: FormData) {\n  const name = fd.get('name') as string;\n  await db.user.update({ where: { id }, data: { name } });\n}",
+        "good": "'use server';\nexport async function save(fd: FormData) {\n  const r = Profile.safeParse(Object.fromEntries(fd));\n  if (!r.success) return { errors: z.flattenError(r.error).fieldErrors };\n}"
+      }
+    },
+    {
+      "id": "password-autocomplete-off",
+      "severity": "medium",
+      "files": "\\.(html?|[jt]sx|vue|svelte|astro|php|erb)$",
+      "match": "<input\\b(?=(?:=>|[^>]){0,300}type=[\"']password[\"'])(?:=>|[^>]){0,300}auto[cC]omplete=[\"'](off|false)[\"']",
+      "message": "autocomplete=off on a password field fights password managers: users pick weak passwords and fail WCAG 2.2 3.3.8.",
+      "fix": "Use autocomplete=\"current-password\" on sign-in and \"new-password\" on sign-up or change-password fields.",
+      "see": "identifiers-and-sensitive-inputs.md",
+      "examples": {
+        "path": "src/auth/LoginForm.tsx",
+        "bad": "<input type=\"password\" name=\"password\" autoComplete=\"off\" />",
+        "good": "<input type=\"password\" name=\"password\" autoComplete=\"current-password\" />"
+      }
+    },
+    {
+      "id": "code-or-phone-as-number-input",
+      "severity": "medium",
+      "files": "\\.(html?|[jt]sx|vue|svelte|astro|php|erb)$",
+      "flags": "i",
+      "match": "<input\\b(?=(?:=>|[^>]){0,300}type=[\"']number[\"'])(?:=>|[^>]){0,300}(name=[\"'][^\"']{0,40}|id=[\"'][^\"']{0,40}|autocomplete=[\"'][^\"']{0,40}|register\\(\\s*['\"][^'\"]{0,40})(phone|tel\\b|mobile|zip|postal|otp|one-time-code|pin\\b|cvc|cvv|iban|card|nin\\b|national)",
+      "message": "Phone, postal code or one-time code in a type=number input: leading zeros vanish, spinners and scroll change it, and long values round.",
+      "fix": "Use type=\"tel\" for phones, or type=\"text\" inputmode=\"numeric\" with the right autocomplete token, and validate as a string.",
+      "see": "MODULE.md#failure-catalog",
+      "examples": {
+        "path": "src/checkout/Address.tsx",
+        "bad": "<input type=\"number\" name=\"phone\" />",
+        "good": "<input type=\"tel\" name=\"phone\" autoComplete=\"tel\" dir=\"ltr\" />"
+      }
+    },
+    {
+      "id": "zod-coerce-boolean",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?)$",
+      "match": "^(?![ \\t]*(//|\\*|/\\*|#))[^\\n]{0,200}?[:=(,]\\s*z\\.coerce\\.boolean\\(",
+      "message": "z.coerce.boolean() makes every non-empty string true: a submitted \"false\" or \"off\" is saved as true.",
+      "fix": "Use z.stringbool() (Zod 4) for form and env strings, or model a checkbox as presence (z.literal('on').optional()).",
+      "see": "schemas-and-form-libraries.md",
+      "examples": {
+        "path": "src/schemas/settings.ts",
+        "bad": "export const Settings = z.object({ marketing: z.coerce.boolean() });",
+        "good": "export const Settings = z.object({ marketing: z.stringbool() });"
+      }
+    },
+    {
+      "id": "rhf-number-input-as-string",
+      "severity": "low",
+      "files": "\\.(m?[jt]sx)$",
+      "when": "z\\.number\\(\\)|v\\.number\\(\\)",
+      "match": "type=[\"']number[\"'](?:=>|[^>]){0,200}\\{\\s*\\.\\.\\.register\\(\\s*['\"][^'\"]+['\"]\\s*\\)\\s*\\}|\\{\\s*\\.\\.\\.register\\(\\s*['\"][^'\"]+['\"]\\s*\\)\\s*\\}(?:=>|[^>]){0,200}type=[\"']number[\"']",
+      "unless": "z\\.coerce|valueAsNumber|setValueAs|v\\.transform",
+      "message": "React Hook Form registers a number input without valueAsNumber: the value is a string, so a z.number() schema always fails.",
+      "fix": "register('qty', { valueAsNumber: true }) or z.coerce.number() after rejecting empty strings.",
+      "see": "schemas-and-form-libraries.md",
+      "examples": {
+        "path": "src/cart/QtyForm.tsx",
+        "bad": "const S = z.object({ qty: z.number().int().min(1) });\n<input type=\"number\" {...register('qty')} />",
+        "good": "const S = z.object({ qty: z.number().int().min(1) });\n<input type=\"number\" {...register('qty', { valueAsNumber: true })} />"
+      }
+    },
+    {
+      "id": "upload-type-from-client",
+      "severity": "high",
+      "files": "\\.(m?[jt]s|py|php|rb)$",
+      "when": "use server|multer|formidable|busboy|request\\.files|UploadFile|req\\.files?\\b|@UploadedFile|request\\.formData\\(\\)|\\$_FILES",
+      "match": "(\\.mimetype|\\.content_type|\\b(\\w*[fF]ile\\w*|upload\\w*|part|attachment|blob|f)\\.type)\\s*(===?|!==?|==)\\s*['\"](image|application|text|video|audio)/|(\\.mimetype|\\.content_type|\\b(\\w*[fF]ile\\w*|upload\\w*|part|attachment|blob|f)\\.type)\\.(startsWith|includes|startswith)\\(\\s*['\"](image|application|text|video|audio)|\\['type'\\]\\s*(===?|==)\\s*['\"](image|application)/",
+      "unless": "file-type|fileTypeFrom|magic\\.|libmagic|python-magic|filetype\\.guess|sharp\\(|imageSize|readChunk|finfo_|Marcel|getimagesize",
+      "message": "Upload type is checked with the client-sent MIME type: an attacker renames an SVG/HTML file and it is stored and served as an image (stored XSS).",
+      "fix": "Sniff magic bytes on the server (file-type, libmagic), re-encode images, and serve uploads from a separate origin or as attachments.",
+      "see": "file-uploads.md",
+      "examples": {
+        "path": "src/routes/upload.ts",
+        "bad": "router.post('/avatar', multer().single('f'), (req, res) => {\n  if (!req.file.mimetype.startsWith('image/')) return res.sendStatus(415);\n  save(req.file.buffer);\n});",
+        "good": "router.post('/avatar', multer().single('f'), async (req, res) => {\n  const t = await fileTypeFromBuffer(req.file.buffer);\n  if (!t || !['image/png', 'image/jpeg'].includes(t.mime)) return res.sendStatus(415);\n});"
+      }
+    },
+    {
+      "id": "upload-client-filename-in-path",
+      "severity": "high",
+      "files": "\\.(m?[jt]s|py)$",
+      "when": "multer|formidable|busboy|request\\.files|UploadFile|req\\.files?\\b|formData|upload",
+      "match": "(path\\.join|path\\.resolve|os\\.path\\.join)\\([^)]{0,120}\\b(\\w*[fF]ile\\w*|upload\\w*|part|attachment|blob|f)\\.(originalname|originalFilename|filename|name)\\b|(writeFile(Sync)?|createWriteStream|\\.mv)\\(\\s*`[^`]{0,80}\\$\\{\\s*\\b(\\w*[fF]ile\\w*|upload\\w*|part|attachment|blob|f)\\.(originalname|originalFilename|filename|name)\\b\\s*\\}",
+      "unless": "secure_filename|randomUUID|uuid|nanoid|cuid|sanitize-filename|sanitizeFilename",
+      "message": "Uploaded file is written to a path built from the client filename: ../ sequences overwrite server files and same names clobber each other.",
+      "fix": "Store under a random key (crypto.randomUUID()), keep the sanitised original name only as metadata for display and downloads.",
+      "see": "file-uploads.md",
+      "examples": {
+        "path": "src/api/files.ts",
+        "bad": "const dest = path.join(UPLOAD_DIR, req.file.originalname);\nawait fs.writeFile(dest, req.file.buffer);",
+        "good": "const dest = path.join(UPLOAD_DIR, crypto.randomUUID());\nawait fs.writeFile(dest, req.file.buffer);"
+      }
+    },
+    {
+      "id": "iban-not-normalized",
+      "severity": "low",
+      "files": "\\.(m?[jt]sx?)$",
+      "match": "\\bz\\.iban\\(\\)",
+      "unless": "toUpperCase|preprocess|\\.transform\\(|replace\\(",
+      "message": "z.iban() on raw input rejects IBANs pasted with spaces or in lowercase, the way banks print them, so valid users fail.",
+      "fix": "Normalise first: z.string().transform(s => s.replace(/\\s+/g, '').toUpperCase()).pipe(z.iban()).",
+      "see": "identifiers-and-sensitive-inputs.md",
+      "examples": {
+        "path": "src/schemas/payout.ts",
+        "bad": "export const Payout = z.object({ iban: z.iban() });",
+        "good": "export const Payout = z.object({ iban: z.string().transform(s => s.replace(/\\s+/g, '').toUpperCase()).pipe(z.iban()) });"
+      }
+    },
+    {
+      "id": "formdata-mass-assignment",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?)$",
+      "match": "\\b(create|update|upsert|insert|values|createMany|updateMany)\\(\\s*\\{?[^)]{0,80}?(data\\s*:\\s*)?(\\.\\.\\.)?Object\\.fromEntries\\(\\s*(await\\s+)?((fd|form|\\w*[fF]orm[dD]ata)\\b|\\w+\\.formData\\(\\))",
+      "message": "Raw FormData written straight to the database: users can add fields (role, tenantId, price) the form never showed (mass assignment).",
+      "fix": "Parse with the form schema (z.object strips unknown keys) and write only result.data fields, plus server-derived ids (user, tenant).",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "app/settings/actions.ts",
+        "bad": "'use server';\nexport async function save(fd: FormData) {\n  await db.user.update({ where: { id: me.id }, data: Object.fromEntries(fd) });\n}",
+        "good": "'use server';\nexport async function save(fd: FormData) {\n  const r = Profile.parse(Object.fromEntries(fd));\n  await db.user.update({ where: { id: me.id }, data: { name: r.name } });\n}"
+      }
+    },
+    {
+      "id": "form-autocomplete-off",
+      "severity": "low",
+      "files": "\\.(html?|[jt]sx|vue|svelte|astro|php|erb)$",
+      "match": "<form\\b(?:=>|[^>]){0,300}\\bauto[cC]omplete=[\"'{]+(off|false)[\"'}](?:=>|[^>]){0,300}>(?=[\\s\\S]{0,2000}?(type=[\"'](email|tel|password)[\"']|name=[\"'](email|phone|tel|mobile|name|(first|last|full)_?name|address\\w*|street\\w*|city|postal\\w*|zip\\w*|country|password)[\"']))",
+      "message": "autocomplete=\"off\" on the whole form blocks browser and password-manager autofill: slower checkout and sign-up, and fails WCAG 1.3.5 input purpose.",
+      "fix": "Remove it and give each field its token (name, email, tel, street-address, postal-code, one-time-code); switch off only single fields that must never autofill.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/checkout/AddressForm.tsx",
+        "bad": "<form autoComplete=\"off\" onSubmit={submit}><input name=\"email\" /></form>",
+        "good": "<form onSubmit={submit}><input name=\"email\" type=\"email\" autoComplete=\"email\" /></form>"
+      }
+    }
+  ]
+}

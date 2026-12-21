@@ -1,0 +1,174 @@
+{
+  "domain": "web-scraping",
+  "probes": [
+    {
+      "id": "scrapy-robots-disabled",
+      "severity": "medium",
+      "files": "\\.py$",
+      "match": "^\\s*ROBOTSTXT_OBEY\\s*=\\s*False|['\"]ROBOTSTXT_OBEY['\"]\\s*:\\s*False",
+      "message": "Scrapy is told to ignore robots.txt: the crawl fetches paths the site disallowed, which is the first thing owners and courts look at.",
+      "fix": "Set ROBOTSTXT_OBEY = True; if a path you need is disallowed, ask the owner for access or an API instead of overriding it.",
+      "see": "crawl-politeness-and-law.md",
+      "examples": {
+        "path": "shop/settings.py",
+        "bad": "BOT_NAME = 'shop'\nROBOTSTXT_OBEY = False",
+        "good": "BOT_NAME = 'shop'\nROBOTSTXT_OBEY = True"
+      }
+    },
+    {
+      "id": "scrapy-aggressive-per-domain",
+      "severity": "medium",
+      "files": "\\.py$",
+      "match": "^\\s*CONCURRENT_REQUESTS_PER_DOMAIN\\s*=\\s*([4-9]|[1-9]\\d+)\\b",
+      "unless": "AUTOTHROTTLE_ENABLED\\s*=\\s*True",
+      "message": "Several parallel requests per domain without AutoThrottle: small sites slow down or block you, and 429 storms follow.",
+      "fix": "Use CONCURRENT_REQUESTS_PER_DOMAIN = 1 with DOWNLOAD_DELAY >= 1, or enable AUTOTHROTTLE with target concurrency 1.0; honour Retry-After.",
+      "see": "frameworks-and-rendering.md",
+      "examples": {
+        "path": "crawler/settings.py",
+        "bad": "CONCURRENT_REQUESTS = 64\nCONCURRENT_REQUESTS_PER_DOMAIN = 16\nDOWNLOAD_DELAY = 0",
+        "good": "CONCURRENT_REQUESTS = 64\nCONCURRENT_REQUESTS_PER_DOMAIN = 1\nDOWNLOAD_DELAY = 1"
+      }
+    },
+    {
+      "id": "crawlee-robots-not-respected",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s)$",
+      "when": "crawlee",
+      "match": "new\\s+(Cheerio|Playwright|Puppeteer|Http|JSDOM|LinkeDOM|Basic|AdaptivePlaywright)Crawler\\(",
+      "unless": "respectRobotsTxtFile\\s*:\\s*(true|\\{)",
+      "message": "Crawlee checks robots.txt only when respectRobotsTxtFile is set (off by default), so this crawler enqueues and fetches disallowed URLs.",
+      "fix": "Pass respectRobotsTxtFile: { userAgent: 'YourBot' } (plain true checks the * group), plus sameDomainDelaySecs and a low maxConcurrency.",
+      "see": "frameworks-and-rendering.md",
+      "examples": {
+        "path": "src/main.ts",
+        "bad": "import { CheerioCrawler } from 'crawlee';\nconst crawler = new CheerioCrawler({ maxConcurrency: 2, async requestHandler() {} });",
+        "good": "import { CheerioCrawler } from 'crawlee';\nconst crawler = new CheerioCrawler({ respectRobotsTxtFile: { userAgent: 'AcmeBot' }, maxConcurrency: 2, async requestHandler() {} });"
+      }
+    },
+    {
+      "id": "crawlee-retry-on-blocked",
+      "severity": "high",
+      "files": "\\.(m?[jt]s)$",
+      "match": "retryOnBlocked\\s*:\\s*true",
+      "message": "retryOnBlocked makes Crawlee try to bypass detected bot protection (Cloudflare, AWS WAF challenges): evasion of the site's access controls.",
+      "fix": "Remove it; treat 401/403/429 and challenge pages as a stop for that host, slow down, and ask the owner for access or an API.",
+      "see": "crawl-politeness-and-law.md",
+      "examples": {
+        "path": "src/crawler.ts",
+        "bad": "const crawler = new PlaywrightCrawler({ retryOnBlocked: true, requestHandler });",
+        "good": "const crawler = new PlaywrightCrawler({ respectRobotsTxtFile: { userAgent: 'AcmeBot' }, requestHandler });"
+      }
+    },
+    {
+      "id": "bot-evasion-tooling",
+      "severity": "high",
+      "files": "\\.(py|m?[jt]s|json|txt|toml|cfg)$",
+      "match": "\\b(undetected[_-]chromedriver|playwright[_-]stealth|puppeteer-extra-plugin-stealth|selenium[_-]stealth|cloudscraper|twocaptcha|2captcha|anticaptcha|anti-captcha|capsolver|capmonster)\\b|impersonate\\s*=\\s*['\"](chrome|safari|edge|firefox)",
+      "message": "Scraper uses CAPTCHA solving, stealth browsers or TLS fingerprint impersonation to get past bot protection: evades the site's controls and its terms.",
+      "fix": "Remove the evasion tooling; stop on challenges, use the site's API or feed, or ask the owner for permission and an allowlisted bot identity.",
+      "see": "crawl-politeness-and-law.md",
+      "examples": {
+        "path": "scraper/fetch.py",
+        "bad": "from curl_cffi import requests\nr = requests.get(url, impersonate='chrome')",
+        "good": "import httpx\nr = httpx.get(url, headers={'User-Agent': 'AcmeBot/1.0 (+https://acme.example/bot)'}, timeout=20)"
+      }
+    },
+    {
+      "id": "crawlee-browser-fingerprints",
+      "severity": "low",
+      "files": "\\.(m?[jt]s)$",
+      "when": "crawlee",
+      "match": "new\\s+(Playwright|Puppeteer)Crawler\\(",
+      "unless": "useFingerprints\\s*:\\s*false",
+      "message": "Crawlee browser crawlers generate fake browser fingerprints by default (useFingerprints true), disguising the bot instead of identifying it.",
+      "fix": "Set browserPoolOptions: { useFingerprints: false }, keep a stable honest user-agent, and prefer CheerioCrawler or the site's JSON endpoint.",
+      "see": "frameworks-and-rendering.md",
+      "examples": {
+        "path": "src/browser-crawl.ts",
+        "bad": "import { PlaywrightCrawler } from 'crawlee';\nconst c = new PlaywrightCrawler({ requestHandler });",
+        "good": "import { PlaywrightCrawler } from 'crawlee';\nconst c = new PlaywrightCrawler({ browserPoolOptions: { useFingerprints: false }, requestHandler });"
+      }
+    },
+    {
+      "id": "fake-browser-user-agent",
+      "severity": "low",
+      "files": "\\.(py|m?[jt]s)$",
+      "when": "requests\\.|httpx|aiohttp|axios|got\\(|fetch\\(|scrapy|crawlee",
+      "flags": "i",
+      "match": "(user-agent['\"]?\\s*[:=,]\\s*|USER_AGENT\\s*=\\s*)['\"]Mozilla\\/5\\.0",
+      "message": "Scraper poses as a desktop browser: site owners cannot identify, rate-limit or contact you, and it reads as evasion if challenged.",
+      "fix": "Send an honest, stable UA such as 'AcmeBot/1.0 (+https://acme.example/bot)' with a contact page; ask the owner if they block it.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "jobs/prices.py",
+        "bad": "import httpx\nheaders = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130.0'}",
+        "good": "import httpx\nheaders = {'User-Agent': 'AcmeBot/1.0 (+https://acme.example/bot)'}"
+      }
+    },
+    {
+      "id": "scrape-unbounded-fanout",
+      "severity": "medium",
+      "files": "\\.(py|m?[jt]s)$",
+      "when": "crawl|scrap|spider|cheerio|selectolax|BeautifulSoup|parsel|lxml\\.html",
+      "flags": "i",
+      "match": "asyncio\\.gather\\(\\s*\\*\\s*[\\[(]?\\s*[\\w.]+\\([^)\\n]{0,80}\\)\\s+for\\s|Promise\\.all\\(\\s*\\w+\\.map\\(",
+      "unless": "Semaphore|p-limit|pLimit|p-queue|PQueue|Bottleneck|limit_per_host|TCPConnector\\(\\s*limit|asyncio\\.Queue",
+      "message": "All URLs are fetched at once with no per-host limit: thousands of parallel requests hit one site, trigger blocks and can knock small sites over.",
+      "fix": "Bound concurrency per host (asyncio.Semaphore(1-2) / p-limit), add a delay between requests, and honour Retry-After.",
+      "see": "frameworks-and-rendering.md",
+      "examples": {
+        "path": "scraper/run.py",
+        "bad": "async def crawl(urls):\n    async with httpx.AsyncClient() as c:\n        return await asyncio.gather(*[fetch(c, u) for u in urls])",
+        "good": "sem = asyncio.Semaphore(2)\nasync def crawl(urls):\n    async with httpx.AsyncClient() as c:\n        return await asyncio.gather(*[guarded(sem, c, u) for u in urls])"
+      }
+    },
+    {
+      "id": "absolute-xpath-selector",
+      "severity": "low",
+      "files": "\\.(py|m?[jt]s|go|rb)$",
+      "match": "['\"`]\\/html\\/body\\/",
+      "message": "Absolute positional XPath breaks on any layout change and silently yields empty fields after a redesign.",
+      "fix": "Read embedded JSON (ld+json, framework state) or anchor on semantic attributes or label text, e.g. //th[contains(., 'Price')]/following-sibling::td[1].",
+      "see": "extraction-and-data-quality.md",
+      "examples": {
+        "path": "spiders/listing.py",
+        "bad": "price = response.xpath('/html/body/div[3]/div[2]/span[1]/text()').get()",
+        "good": "price = response.xpath(\"//th[contains(., 'Price')]/following-sibling::td[1]/text()\").get()"
+      }
+    },
+    {
+      "id": "crawler-without-robots",
+      "severity": "medium",
+      "files": "\\.(py|m?[jt]s)$",
+      "when": "(?:requests|httpx|aiohttp|session|client|axios|got)\\.get\\(|\\.get\\(\\s*(?:url|u|link|href|page_url|next_url)\\b|\\bfetch\\(|page\\.goto\\(|urlopen\\(",
+      "flags": "i",
+      "match": "\\b(visited|seen)(_urls?|_links|_pages)?\\s*(=|:)\\s*(set\\(\\)|new Set(?:<[^>\\n]{1,20}>)?\\(\\))(?=[\\s\\S]{0,1500}(?:urljoin|new URL\\(|['\"]href['\"]|attr\\(['\"]?href|a::attr\\(href))",
+      "unless": "robots|Protego|RobotFileParser|respectRobotsTxtFile",
+      "message": "Hand-written crawler follows links with no robots.txt check: it crawls paths the site disallowed and has no stop rule for them.",
+      "fix": "Fetch and cache robots.txt per host (RFC 9309; Protego or robots-parser), check every URL before queueing, and treat 5xx robots as disallow-all.",
+      "see": "crawl-politeness-and-law.md",
+      "examples": {
+        "path": "crawler/spider.py",
+        "bad": "from urllib.parse import urljoin\nseen = set()\ndef crawl(url):\n    tree = HTMLParser(httpx.get(url).text)\n    for a in tree.css('a'):\n        nxt = urljoin(url, a.attributes.get('href'))",
+        "good": "from urllib.parse import urljoin\nfrom protego import Protego\nseen = set()\ndef crawl(url):\n    tree = HTMLParser(httpx.get(url).text)\n    for a in tree.css('a'):\n        nxt = urljoin(url, a.attributes.get('href'))"
+      }
+    },
+    {
+      "id": "scrape-429-ignores-retry-after",
+      "severity": "medium",
+      "files": "\\.(py|m?[jt]s)$",
+      "when": "crawl|scrap|spider|cheerio|selectolax|BeautifulSoup|parsel|lxml\\.html",
+      "match": "\\bstatus(?:_code|Code)?\\s*(?:===?|in)\\s*(?:429\\b|\\(\\s*429\\b|\\[\\s*429\\b)(?=(?:[^\\n]{0,160}\\n){0,5}?[^\\n]{0,160}?(?:sleep\\(|setTimeout\\(|\\bcontinue\\b|retry|\\bwait\\())",
+      "unless": "[Rr]etry-[Aa]fter|retry_after|retryAfter",
+      "message": "Scraper handles 429 without reading Retry-After: it retries on its own clock, keeps hammering a host that asked it to wait, and gets blocked.",
+      "fix": "Parse Retry-After (seconds or HTTP date), sleep at least that long, resume at half the rate, and stop the host after repeated 429/503.",
+      "see": "crawl-politeness-and-law.md",
+      "examples": {
+        "path": "scraper/fetch.py",
+        "bad": "# price scraper\nr = client.get(url)\nif r.status_code == 429:\n    time.sleep(2)\n    r = client.get(url)\n",
+        "good": "# price scraper\nr = client.get(url)\nif r.status_code == 429:\n    time.sleep(parse_retry_after(r.headers.get('Retry-After')) or 60)\n    r = client.get(url)\n"
+      }
+    }
+  ]
+}

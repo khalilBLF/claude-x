@@ -1,0 +1,189 @@
+{
+  "domain": "web3-smart-contracts",
+  "probes": [
+    {
+      "id": "eoa-only-or-tx-origin-auth",
+      "severity": "high",
+      "files": "\\.sol$",
+      "match": "\\btx\\.origin\\s*[!=]=|[!=]=\\s*tx\\.origin\\b|\\bmsg\\.sender\\.code\\.length\\s*==\\s*0|extcodesize\\(\\s*caller\\(\\)\\s*\\)|\\bisContract\\(\\s*msg\\.sender\\s*\\)",
+      "message": "tx.origin auth or an 'is EOA' check on msg.sender: phishable, and EIP-7702 EOAs carry code (and constructors have none), so the check lies.",
+      "fix": "Authorise msg.sender with roles/signatures; drop EOA-only gates (design for contract callers) and add reentrancy guards where that was the intent.",
+      "see": "account-abstraction.md",
+      "examples": {
+        "path": "src/Mint.sol",
+        "bad": "function mint() external {\n    require(msg.sender.code.length == 0, \"no contracts\");\n    _mint(msg.sender, 1);\n}",
+        "good": "function mint() external nonReentrant {\n    _mint(msg.sender, 1);\n}"
+      }
+    },
+    {
+      "id": "unchecked-low-level-call",
+      "severity": "high",
+      "files": "\\.sol$",
+      "match": "^\\s*(payable\\()?[\\w.\\[\\]]+\\)?\\.(call|delegatecall|send)(\\{[^}\\n]{0,80}\\})?\\([^;\\n]{0,200}\\)\\s*;",
+      "message": "Return value of a low-level call/send is ignored: a failed payment looks successful and accounting goes wrong.",
+      "fix": "Capture and check it: (bool ok, ) = to.call{value: amt}(\"\"); if (!ok) revert TransferFailed(); prefer pull payments.",
+      "see": "solidity-security.md",
+      "examples": {
+        "path": "src/Payout.sol",
+        "bad": "function pay(address to, uint256 amt) internal {\n    balances[to] = 0;\n    to.call{value: amt}(\"\");\n}",
+        "good": "function pay(address to, uint256 amt) internal {\n    balances[to] = 0;\n    (bool ok, ) = to.call{value: amt}(\"\");\n    if (!ok) revert TransferFailed();\n}"
+      }
+    },
+    {
+      "id": "erc20-transfer-unchecked",
+      "severity": "medium",
+      "files": "\\.sol$",
+      "match": "^\\s*(IERC20\\w*\\([^)\\n]{0,80}\\)|\\w+)\\.(transfer\\(\\s*[^,;()\\n]+,[^;\\n]+|transferFrom\\(\\s*[^,;\\n]+,[^,;\\n]+,[^;\\n]+)\\)\\s*;",
+      "unless": "using\\s+SafeERC20|SafeTransferLib",
+      "message": "ERC-20 transfer result ignored: USDT-style tokens return nothing and others return false, so failed transfers pass silently.",
+      "fix": "using SafeERC20 for IERC20; call safeTransfer / safeTransferFrom, and credit balanceAfter - balanceBefore for incoming tokens.",
+      "see": "solidity-security.md",
+      "examples": {
+        "path": "src/Escrow.sol",
+        "bad": "function release(address to, uint256 amt) external onlyOwner {\n    token.transfer(to, amt);\n}",
+        "good": "using SafeERC20 for IERC20;\nfunction release(address to, uint256 amt) external onlyOwner {\n    token.safeTransfer(to, amt);\n}"
+      }
+    },
+    {
+      "id": "amm-spot-price-oracle",
+      "severity": "high",
+      "files": "\\.sol$",
+      "when": "price|Price|collateral|liquidat",
+      "match": "\\.getReserves\\(\\)|\\.slot0\\(\\)",
+      "unless": "\\.observe\\(|\\.consult\\(|OracleLibrary|latestRoundData|TWAP|twap",
+      "message": "Price read from AMM reserves or slot0: a flash loan moves it inside one transaction and drains lending or minting logic.",
+      "fix": "Use a TWAP (observe/consult over a window) or an oracle with staleness and deviation checks; fork-test with a manipulated pool.",
+      "see": "solidity-security.md",
+      "examples": {
+        "path": "src/Lending.sol",
+        "bad": "function collateralPrice() public view returns (uint256) {\n    (uint112 r0, uint112 r1, ) = pair.getReserves();\n    return uint256(r1) * 1e18 / r0;\n}",
+        "good": "function collateralPrice() public view returns (uint256) {\n    return twapOracle.consult(address(token), 1e18, 30 minutes);\n}"
+      }
+    },
+    {
+      "id": "oracle-no-staleness-check",
+      "severity": "high",
+      "files": "\\.sol$",
+      "match": "\\.latestRoundData\\(\\)|\\.latestAnswer\\(\\)",
+      "unless": "updatedAt\\s*[<>]|block\\.timestamp\\s*-\\s*updatedAt|updatedAt\\s*\\+|isStale|stale",
+      "message": "Oracle answer used without checking updatedAt (or via deprecated latestAnswer): a frozen feed prices loans with old data.",
+      "fix": "Read latestRoundData, require answer > 0 and block.timestamp - updatedAt <= heartbeat; on L2 also check the sequencer uptime feed.",
+      "see": "solidity-security.md",
+      "examples": {
+        "path": "src/PriceFeed.sol",
+        "bad": "function price() public view returns (uint256) {\n    (, int256 answer, , , ) = feed.latestRoundData();\n    return uint256(answer);\n}",
+        "good": "function price() public view returns (uint256) {\n    (, int256 answer, , uint256 updatedAt, ) = feed.latestRoundData();\n    if (answer <= 0 || block.timestamp - updatedAt > HEARTBEAT) revert StalePrice();\n    return uint256(answer);\n}"
+      }
+    },
+    {
+      "id": "impl-initializer-unlocked",
+      "severity": "high",
+      "files": "\\.sol$",
+      "match": "function\\s+initialize\\s*\\([^)]{0,300}\\)[^{;]{0,200}\\binitializer\\b",
+      "unless": "_disableInitializers\\(\\)",
+      "message": "Upgradeable implementation never calls _disableInitializers(): anyone can initialize the implementation and take its roles.",
+      "fix": "Add constructor() { _disableInitializers(); } with /// @custom:oz-upgrades-unsafe-allow constructor, and validate with the OZ Upgrades plugin.",
+      "see": "solidity-security.md",
+      "examples": {
+        "path": "src/VaultV1.sol",
+        "bad": "contract VaultV1 is Initializable, UUPSUpgradeable {\n    function initialize(address admin) external initializer {\n        __UUPSUpgradeable_init();\n    }\n}",
+        "good": "contract VaultV1 is Initializable, UUPSUpgradeable {\n    /// @custom:oz-upgrades-unsafe-allow constructor\n    constructor() { _disableInitializers(); }\n    function initialize(address admin) external initializer {\n        __UUPSUpgradeable_init();\n    }\n}"
+      }
+    },
+    {
+      "id": "signature-check-eoa-only",
+      "severity": "medium",
+      "files": "\\.sol$|\\.(m?[jt]sx?)$",
+      "match": "\\becrecover\\s*\\(|(?<![.\\w$])(?:verifyMessage|verifyTypedData|recoverMessageAddress|recoverTypedDataAddress)\\s*\\(|\\bethers\\.(?:verifyMessage|verifyTypedData)\\s*\\(",
+      "unless": "ECDSA\\.|SignatureChecker|isValidSignature|[cC]lient\\??\\.verify(?:Message|TypedData)\\(",
+      "message": "EOA-only signature check (raw ecrecover or util verify): ERC-1271/6492 smart accounts fail; raw ecrecover is malleable and returns 0 on junk.",
+      "fix": "Solidity: OZ SignatureChecker.isValidSignatureNow (ECDSA + ERC-1271). TS: publicClient.verifyMessage/verifyTypedData (1271 + 6492).",
+      "see": "account-abstraction.md",
+      "examples": {
+        "path": "src/auth/login.ts",
+        "bad": "import { verifyMessage } from 'viem'\nconst ok = await verifyMessage({ address, message, signature })",
+        "good": "import { createPublicClient, http } from 'viem'\nconst ok = await publicClient.verifyMessage({ address, message, signature })"
+      },
+      "when": "\\.sol$|viem|ethers"
+    },
+    {
+      "id": "onchain-weak-randomness",
+      "severity": "high",
+      "files": "\\.sol$",
+      "match": "keccak256\\s*\\(\\s*abi\\.encode(Packed)?\\s*\\([^;]{0,200}\\b(block\\.prevrandao|block\\.difficulty|blockhash|block\\.timestamp)\\b",
+      "when": "\\b(random\\w*|winner|lottery|raffle|dice|draw|pickWinner)\\b",
+      "flags": "i",
+      "message": "Randomness from block data: validators and contracts can predict or bias it, so prizes and mints can be gamed.",
+      "fix": "Use a VRF (for example Chainlink VRF) or commit-reveal with a deadline; never derive a value-bearing outcome from block fields.",
+      "see": "solidity-security.md",
+      "examples": {
+        "path": "src/Raffle.sol",
+        "bad": "function draw() external {\n    uint256 r = uint256(keccak256(abi.encodePacked(block.prevrandao, block.timestamp, players.length)));\n    winner = players[r % players.length];\n}",
+        "good": "function fulfillRandomWords(uint256, uint256[] calldata randomWords) internal override {\n    winner = players[randomWords[0] % players.length];\n}"
+      }
+    },
+    {
+      "id": "cli-private-key-flag",
+      "severity": "medium",
+      "files": "(\\.(sh|bash|ya?ml|json|toml|mk)$|(^|/)(Makefile|justfile)$)",
+      "match": "--private-key[= ]+\\S",
+      "tests": true,
+      "message": "Deploy command passes --private-key: the raw key lands in shell history, CI logs and process lists and is drained in minutes if leaked.",
+      "fix": "Use an encrypted keystore (cast wallet import, then --account name) or --ledger/--trezor for mainnet; keep raw keys out of CI entirely.",
+      "see": "foundry-testing.md",
+      "examples": {
+        "path": "Makefile",
+        "bad": "deploy:\n\tforge script script/Deploy.s.sol --rpc-url $(RPC) --private-key $(PK) --broadcast",
+        "good": "deploy:\n\tforge script script/Deploy.s.sol --rpc-url $(RPC) --account deployer --broadcast --verify"
+      }
+    },
+    {
+      "id": "token-amount-to-number",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?)$",
+      "when": "viem|wagmi|ethers|useReadContract|erc20Abi|formatUnits",
+      "match": "\\b(Number|parseInt|parseFloat)\\(\\s*[\\w.?]*(balance|amount|allowance|supply|wei)\\w*\\s*\\)",
+      "flags": "i",
+      "message": "Token amount (bigint in wei) converted to a JS number: values above 2^53 lose precision and decimals are applied wrong.",
+      "fix": "Keep bigint end to end; show with formatUnits(value, decimals) and parse input with parseUnits; compare and add as bigint.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "src/components/Balance.tsx",
+        "bad": "const { data: balance } = useReadContract({ address, abi: erc20Abi, functionName: 'balanceOf', args: [user] });\nconst shown = Number(balance) / 1e18;",
+        "good": "const { data: balance } = useReadContract({ address, abi: erc20Abi, functionName: 'balanceOf', args: [user] });\nconst shown = formatUnits(balance ?? 0n, decimals);"
+      }
+    },
+    {
+      "id": "solana-release-overflow-checks-off",
+      "severity": "high",
+      "files": "(^|/)Cargo\\.toml$",
+      "when": "anchor-lang|solana-program|pinocchio",
+      "match": "^\\[profile\\.release\\]",
+      "unless": "overflow-checks\\s*=\\s*true",
+      "message": "Solana program built in release without overflow-checks: u64 balance math wraps silently instead of failing, a classic drain bug.",
+      "fix": "Add overflow-checks = true under [profile.release] in the workspace Cargo.toml and use checked_add/checked_sub on amounts.",
+      "see": "solana-anchor.md",
+      "examples": {
+        "path": "Cargo.toml",
+        "bad": "[workspace]\nmembers = [\"programs/*\"]\n# deps: anchor-lang\n[profile.release]\nlto = \"fat\"\ncodegen-units = 1",
+        "good": "[workspace]\nmembers = [\"programs/*\"]\n# deps: anchor-lang\n[profile.release]\noverflow-checks = true\nlto = \"fat\"\ncodegen-units = 1"
+      }
+    },
+    {
+      "id": "solana-close-by-zeroing-lamports",
+      "severity": "high",
+      "files": "\\.rs$",
+      "when": "anchor_lang|solana_program|pinocchio",
+      "match": "\\blamports\\.borrow_mut\\(\\)\\s*=\\s*0\\b|\\.try_borrow_mut_lamports\\(\\)\\?\\s*=\\s*0\\b|\\bset_lamports\\(\\s*0\\s*\\)",
+      "unless": "\\.assign\\(|realloc\\(\\s*0|resize\\(\\s*0|CLOSED_ACCOUNT_DISCRIMINATOR|close_account\\(|\\.close\\(\\)\\?",
+      "message": "Account closed by draining lamports only: data and discriminator stay, so it can be revived in the same transaction and reused.",
+      "fix": "Use Anchor's close = destination constraint (or close the account fully: move lamports, zero data, assign to the system program).",
+      "see": "solana-anchor.md",
+      "examples": {
+        "path": "programs/escrow/src/lib.rs",
+        "bad": "use anchor_lang::prelude::*;\npub fn cancel(ctx: Context<Cancel>) -> Result<()> {\n    let e = ctx.accounts.escrow.to_account_info();\n    **ctx.accounts.user.lamports.borrow_mut() += e.lamports();\n    **e.lamports.borrow_mut() = 0;\n    Ok(())\n}",
+        "good": "use anchor_lang::prelude::*;\n#[derive(Accounts)]\npub struct Cancel<'info> {\n    #[account(mut, close = user, has_one = user)]\n    pub escrow: Account<'info, Escrow>,\n    #[account(mut)]\n    pub user: Signer<'info>,\n}"
+      }
+    }
+  ]
+}

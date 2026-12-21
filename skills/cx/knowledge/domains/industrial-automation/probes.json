@@ -1,0 +1,187 @@
+{
+  "domain": "industrial-automation",
+  "probes": [
+    {
+      "id": "st-timer-called-inside-if",
+      "severity": "medium",
+      "files": "\\.(st|scl|iecst|tcpou|exp|xml)$",
+      "flags": "i",
+      "match": "\\b(?:ELS)?IF\\b[^;]{0,160}\\bTHEN\\s*\\r?\\n?\\s*\\w+\\s*\\((?:[^;()]{0,80},)?\\s*IN\\s*:=\\s*TRUE\\b",
+      "message": "Timer/FB called inside an IF with IN := TRUE: it never sees IN fall, so it never resets and fires only the first time.",
+      "fix": "Call the timer every scan outside the IF and drive IN with the condition: tDelay(IN := cond, PT := T#5S); IF tDelay.Q THEN ...",
+      "see": "plc-structured-text.md",
+      "examples": {
+        "path": "plc/POUs/Pump.st",
+        "bad": "IF LevelLow THEN\n  tDelay(IN := TRUE, PT := T#5S);\nEND_IF\nIF tDelay.Q THEN PumpOn := TRUE; END_IF",
+        "good": "tDelay(IN := LevelLow, PT := T#5S);\nIF tDelay.Q THEN PumpOn := TRUE; END_IF"
+      }
+    },
+    {
+      "id": "st-real-equality",
+      "severity": "low",
+      "files": "\\.(st|scl|iecst|tcpou|exp)$",
+      "flags": "i",
+      "match": "\\b(IF|ELSIF|WHILE|UNTIL)\\s+\\w+(\\.\\w+)?\\s*=\\s*-?(?!0\\.0+\\s)\\d+\\.\\d+\\s*(THEN|DO|;|\\))",
+      "message": "REAL compared with '=': analog and computed floats almost never equal the literal, so the branch never (or randomly) runs.",
+      "fix": "Compare with a tolerance (ABS(x - 50.0) < 0.1) or use thresholds with hysteresis and a delay timer.",
+      "see": "plc-structured-text.md",
+      "examples": {
+        "path": "plc/Tank.st",
+        "bad": "IF rLevel = 50.0 THEN\n  ValveClose := TRUE;\nEND_IF",
+        "good": "IF rLevel >= 50.0 THEN\n  ValveClose := TRUE;\nEND_IF"
+      }
+    },
+    {
+      "id": "modbus-one-based-address",
+      "severity": "medium",
+      "files": "\\.(py|m?[jt]s|c|cpp|cs|go)$",
+      "match": "(read_holding_registers|write_registers?)\\(\\s*(address\\s*=\\s*)?40001\\b|(readHoldingRegisters|writeRegisters?)\\(\\s*40001\\b|read_input_registers\\(\\s*(address\\s*=\\s*)?30001\\b|readInputRegisters\\(\\s*30001\\b|modbus_(read|write)_registers?\\(\\s*\\w+\\s*,\\s*40001\\b",
+      "unless": "sunspec|SunSpec|SunS",
+      "message": "Register 40001/30001 passed as the wire address: that notation is 1-based, so the code reads the register after the one intended.",
+      "fix": "Use the 0-based PDU address (40001 -> 0, 40101 -> 100) and document the map as function code + address.",
+      "see": "fieldbus-protocols.md",
+      "examples": {
+        "path": "gateway/meter.py",
+        "bad": "rr = await client.read_holding_registers(40001, count=2, device_id=1)",
+        "good": "rr = await client.read_holding_registers(0, count=2, device_id=1)  # doc 40001"
+      }
+    },
+    {
+      "id": "pymodbus-removed-api",
+      "severity": "medium",
+      "files": "\\.py$",
+      "when": "pymodbus",
+      "match": "[(,]\\s*(slave|unit|slaves)\\s*=\\s*[\\w.\\[{]|BinaryPayload(Decoder|Builder)|ModbusSlaveContext|Remote(Slave|Device)Context",
+      "message": "pymodbus API removed in 3.10-3.13 (slave=/slaves=, payload builder/decoder, ModbusSlaveContext, RemoteDeviceContext): the gateway breaks on upgrade.",
+      "fix": "Use device_id=/device_ids=, client.convert_from_registers(regs, data_type=..., word_order=...), ModbusDeviceContext; pin pymodbus (3.16.x).",
+      "see": "fieldbus-protocols.md",
+      "examples": {
+        "path": "gateway/poll.py",
+        "bad": "from pymodbus.client import ModbusTcpClient\nrr = client.read_holding_registers(100, count=2, slave=3)",
+        "good": "from pymodbus.client import ModbusTcpClient\nrr = client.read_holding_registers(100, count=2, device_id=3)"
+      }
+    },
+    {
+      "id": "asyncua-server-nosecurity",
+      "severity": "high",
+      "files": "\\.py$",
+      "when": "asyncua",
+      "match": "\\bServer\\(\\s*\\)|SecurityPolicyType\\.NoSecurity\\b(?!\\s*:)",
+      "unless": "set_security_policy\\(\\s*\\[(?:(?!NoSecurity)[^\\]]){0,400}\\]",
+      "message": "asyncua server keeps the NoSecurity endpoint (default) or adds it: anyone on the network can browse and write plant tags unencrypted.",
+      "fix": "Call set_security_policy([...SignAndEncrypt policies only]) and set_identity_tokens([UserNameIdentityToken]) before start; manage trusted certs.",
+      "see": "fieldbus-protocols.md",
+      "examples": {
+        "path": "opcua/server.py",
+        "bad": "from asyncua import Server, ua\nserver = Server()\nawait server.init()\nserver.set_endpoint('opc.tcp://0.0.0.0:4840/plant/')",
+        "good": "from asyncua import Server, ua\nserver = Server()\nawait server.init()\nserver.set_security_policy([ua.SecurityPolicyType.Basic256Sha256_SignAndEncrypt])"
+      }
+    },
+    {
+      "id": "opcua-insecure-policy",
+      "severity": "high",
+      "files": "\\.(py|m?[jt]s|c|cpp|h|cs|java|json|ya?ml|xml)$",
+      "match": "\\bBasic128Rsa15\\b|\\bBasic256(?!Sha256)\\b|\\bSecurityPolicy\\.None\\b|\\bMessageSecurityMode\\.None\\b|UA_INCLUDE_INSECURE_POLICIES|ECC_(nistP256|nistP384|brainpoolP256r1|brainpoolP384r1|curve25519|curve448)\\b|\\ballowAnonymous\\s*:\\s*true\\b",
+      "unless": "class\\s+SecurityPolicy\\w*\\s*\\(|URI\\s*=\\s*\"http://opcfoundation\\.org/UA/SecurityPolicy#",
+      "message": "OPC UA allows no security, anonymous login or a deprecated policy (Basic128Rsa15, Basic256, CBC-mode ECC_*): plant traffic can be read or forged.",
+      "fix": "SignAndEncrypt only: Aes128_Sha256_RsaOaep, Basic256Sha256, Aes256_Sha256_RsaPss or ECC_nistP256_AesGcm; allowAnonymous false.",
+      "see": "ot-security-62443.md",
+      "examples": {
+        "path": "src/opcua/server.ts",
+        "bad": "const server = new OPCUAServer({ port: 4840, securityModes: [MessageSecurityMode.None, MessageSecurityMode.SignAndEncrypt] });",
+        "good": "const server = new OPCUAServer({ port: 4840, securityModes: [MessageSecurityMode.SignAndEncrypt], allowAnonymous: false });"
+      }
+    },
+    {
+      "id": "node-red-no-adminauth",
+      "severity": "high",
+      "files": "(^|/)settings\\.js$",
+      "when": "uiPort|flowFile|httpAdminRoot",
+      "match": "^\\s*(uiPort|flowFile)\\s*:",
+      "unless": "^\\s*adminAuth\\s*:",
+      "message": "Node-RED settings without adminAuth: the flow editor is open to anyone who reaches the port and can run code on the gateway.",
+      "fix": "Enable adminAuth with bcrypt hashes (node-red admin hash-pw), add https, set credentialSecret, and keep 1880 off untrusted networks.",
+      "see": "fieldbus-protocols.md",
+      "examples": {
+        "path": "node-red/settings.js",
+        "bad": "module.exports = {\n    flowFile: 'flows.json',\n    uiPort: process.env.PORT || 1880,\n    //adminAuth: {\n    //    type: \"credentials\",\n}",
+        "good": "module.exports = {\n    flowFile: 'flows.json',\n    uiPort: process.env.PORT || 1880,\n    adminAuth: {\n        type: \"credentials\",\n        users: [{ username: \"ops\", password: process.env.NR_HASH, permissions: \"*\" }]\n    },\n}"
+      }
+    },
+    {
+      "id": "sparkplug-without-will",
+      "severity": "medium",
+      "files": "\\.(py|m?[jt]s|c|cpp|ino|go|java)$",
+      "when": "spBv1\\.0",
+      "match": "/NBIRTH/(?![+#])",
+      "unless": "will_set|\\bwill\\s*:|lastWill|[sS]etWill|willTopic|will_topic|WillTopic|\\.will\\b|LWT|willOptions|WillMessage|will_message|with_will",
+      "message": "Sparkplug edge node publishes NBIRTH but registers no MQTT Will (NDEATH): hosts never see it go offline and keep showing stale data.",
+      "fix": "Register NDEATH with the bdSeq metric as the MQTT Will before CONNECT, and put the same bdSeq in NBIRTH.",
+      "see": "fieldbus-protocols.md",
+      "examples": {
+        "path": "edge/edge_node.py",
+        "bad": "client = mqtt.Client(client_id='edge1')\nclient.connect(host, 8883)\nclient.publish('spBv1.0/plant/NBIRTH/edge1', birth)",
+        "good": "client = mqtt.Client(client_id='edge1')\nclient.will_set('spBv1.0/plant/NDEATH/edge1', death, qos=1)\nclient.connect(host, 8883)\nclient.publish('spBv1.0/plant/NBIRTH/edge1', birth)"
+      }
+    },
+    {
+      "id": "sparkplug-persistent-session",
+      "severity": "medium",
+      "files": "\\.(py|m?[jt]s|c|cpp|ino|go|java)$",
+      "when": "spBv1\\.0",
+      "match": "clean_session\\s*=\\s*False|\\bclean\\s*:\\s*false|[sS]etCleanSession\\(\\s*false|clean_start\\s*=\\s*(False|\\w+\\.MQTT_CLEAN_START_FIRST_ONLY)|cleanStart\\s*:\\s*false|\\bcleansession\\s*=\\s*0\\b",
+      "message": "Sparkplug client uses a persistent MQTT session: the spec requires clean sessions, and stale queued messages break seq and bdSeq tracking.",
+      "fix": "Connect with clean session true (MQTT 3.1.1) or Clean Start true and Session Expiry 0 (MQTT 5) for edge nodes and hosts.",
+      "see": "fieldbus-protocols.md",
+      "examples": {
+        "path": "edge/node.js",
+        "bad": "const client = mqtt.connect(url, { clientId: 'edge1', clean: false, will: { topic: 'spBv1.0/plant/NDEATH/edge1', payload: death } });",
+        "good": "const client = mqtt.connect(url, { clientId: 'edge1', clean: true, will: { topic: 'spBv1.0/plant/NDEATH/edge1', payload: death } });"
+      }
+    },
+    {
+      "id": "cia402-statusword-unmasked",
+      "severity": "medium",
+      "files": "\\.(st|scl|iecst|tcpou|exp|c|cc|cpp|h|hpp|py)$",
+      "flags": "i",
+      "match": "(?:\\b(?:IF|ELSIF|AND|OR|WHILE|UNTIL)\\s+|\\(\\s*)\\w*status_?word\\w*\\s*=\\s*(16#|0x)0{0,2}(21|23|27|37|40|08)\\b|\\bstatus_?word\\w*(\\.\\w+)?\\s*==\\s*(16#|0x)0{0,2}(21|23|27|37|40|08)\\b",
+      "message": "CiA 402 statusword compared raw: warning, target-reached and vendor bits vary, so the state test fails and the drive never enables or resets.",
+      "fix": "Mask first: (Statusword AND 16#6F) = 16#27 for Operation enabled; use mask 16#4F for Switch on disabled and Fault.",
+      "see": "drives-motion-plant-data.md",
+      "examples": {
+        "path": "plc/Axis.st",
+        "bad": "IF Statusword = 16#0027 THEN\n    AxisReady := TRUE;\nEND_IF",
+        "good": "IF (Statusword AND 16#006F) = 16#0027 THEN\n    AxisReady := TRUE;\nEND_IF"
+      }
+    },
+    {
+      "id": "statusword-mask-precedence",
+      "severity": "medium",
+      "files": "\\.(c|cc|cpp|h|hpp|ino|m?[jt]s|cs|java)$",
+      "flags": "i",
+      "match": "\\b\\w*(status|state)_?word\\w*\\s*&\\s*(0x[0-9a-f]+|\\d+)\\s*[!=]=",
+      "message": "`word & MASK == VALUE` parses as `word & (MASK == VALUE)` in C/C++/JS/C#/Java, so the drive state test is always 0 or 1.",
+      "fix": "Parenthesise the mask: if ((statusword & 0x6F) == 0x27) { ... }",
+      "see": "drives-motion-plant-data.md",
+      "examples": {
+        "path": "src/drive.c",
+        "bad": "if (statusword & 0x6F == 0x27) {\n    enabled = true;\n}",
+        "good": "if ((statusword & 0x6F) == 0x27) {\n    enabled = true;\n}"
+      }
+    },
+    {
+      "id": "mqtt-broker-anonymous",
+      "severity": "high",
+      "files": "(mosquitto[^/]*|broker[^/]*)\\.conf$",
+      "match": "^\\s*allow_anonymous\\s+true\\b",
+      "message": "MQTT broker accepts anonymous clients: anyone on the network can publish NCMD/DCMD or fake plant data into SCADA.",
+      "fix": "Set allow_anonymous false, give each client its own login or certificate, restrict topics with an ACL file, use TLS on 8883.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "broker/mosquitto.conf",
+        "bad": "listener 1883\nallow_anonymous true",
+        "good": "listener 8883\nallow_anonymous false"
+      }
+    }
+  ]
+}

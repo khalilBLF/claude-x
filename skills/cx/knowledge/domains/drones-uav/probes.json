@@ -1,0 +1,168 @@
+{
+  "domain": "drones-uav",
+  "probes": [
+    {
+      "id": "mavlink-force-arm",
+      "severity": "high",
+      "files": "\\.(py|m?[jt]s|c|cc|cpp|h|hpp|lua|go|rs)$",
+      "match": "(?<!==\\s{0,3})(?<!//\\s{0,3})(?<!(?:disarm|Disarm|p1\\s*=\\s*0\\s*,\\s*|param1\\s*\\(\\s*0)[\\s\\S]{0,200})\\b21196\\b",
+      "when": "ARM_DISARM|arm|Arm",
+      "message": "Force ARM (21196) bypasses every pre-arm check: the vehicle can take off with bad GPS, EKF, calibration or battery. (Force disarm is fine.)",
+      "fix": "Send MAV_CMD_COMPONENT_ARM_DISARM with param2 = 0, read STATUSTEXT for the failing pre-arm check and fix its cause.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "companion/arm.py",
+        "bad": "m.mav.command_long_send(sys, comp, mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM, 0, 1, 21196, 0, 0, 0, 0, 0)",
+        "good": "m.mav.command_long_send(sys, comp, mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM, 0, 1, 0, 0, 0, 0, 0, 0)\n# emergency stop: force disarm\nm.mav.command_long_send(sys, comp, mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM, 0, 0, 21196, 0, 0, 0, 0, 0)"
+      }
+    },
+    {
+      "id": "ned-up-as-positive-down",
+      "severity": "high",
+      "files": "\\.(py|cpp|cc|hpp|h|cs|java|kt|swift)$",
+      "match": "\\bPositionNedYaw\\(\\s*[-\\d.]+\\s*,\\s*[-\\d.]+\\s*,\\s*[1-9]\\d*(\\.\\d+)?\\s*,",
+      "message": "NED setpoint with a positive down value: NED z grows downward, so this commands the vehicle to descend below home (into the ground) instead of climbing.",
+      "fix": "Use a negative down value for altitude above the origin, e.g. PositionNedYaw(0.0, 0.0, -5.0, 0.0) for 5 m up; name variables down_m vs alt_m.",
+      "see": "mavlink-control.md",
+      "examples": {
+        "path": "mission/offboard_demo.py",
+        "bad": "await drone.offboard.set_position_ned(PositionNedYaw(0.0, 0.0, 5.0, 0.0))",
+        "good": "await drone.offboard.set_position_ned(PositionNedYaw(0.0, 0.0, -5.0, 0.0))"
+      }
+    },
+    {
+      "id": "offboard-start-without-setpoint",
+      "severity": "medium",
+      "files": "\\.(py|cpp|cc|hpp)$",
+      "match": "\\boffboard\\(?\\)?\\.start\\(\\)",
+      "unless": "offboard\\(?\\)?\\.set_(position|velocity|attitude|actuator|acceleration)",
+      "message": "Offboard is started without ever sending a setpoint: MAVSDK refuses (NO_SETPOINT_SET) and PX4 needs a setpoint stream before switching.",
+      "fix": "Send an initial setpoint (e.g. zero velocity) before offboard.start(), then keep streaming setpoints at 10-50 Hz until offboard.stop().",
+      "see": "mavlink-control.md",
+      "examples": {
+        "path": "app/fly.py",
+        "bad": "await drone.action.arm()\nawait drone.offboard.start()",
+        "good": "await drone.action.arm()\nawait drone.offboard.set_velocity_ned(VelocityNedYaw(0, 0, 0, 0))\nawait drone.offboard.start()"
+      }
+    },
+    {
+      "id": "pymavlink-no-heartbeat-wait",
+      "severity": "medium",
+      "files": "\\.py$",
+      "match": "\\bmavutil\\.mavlink_connection\\(\\s*(?:f?['\\\"](?:udp|tcp|udpin|udpout|udpbcast|tcpin|serial|/dev/|COM\\d)|[^)\\n]{0,160}\\bbaud\\s*=)",
+      "unless": "wait_heartbeat\\(|recv_match\\([^)]{0,120}HEARTBEAT",
+      "message": "MAVLink connection used without waiting for a heartbeat: target_system/target_component stay 0, so commands are broadcast or ignored.",
+      "fix": "Call m.wait_heartbeat(timeout=10) after connecting (it sets target ids) and fail clearly if no heartbeat arrives.",
+      "see": "mavlink-control.md",
+      "examples": {
+        "path": "tools/send_cmd.py",
+        "bad": "m = mavutil.mavlink_connection('udpin:0.0.0.0:14550')\nm.mav.command_long_send(m.target_system, m.target_component, 400, 0, 1, 0, 0, 0, 0, 0, 0)",
+        "good": "m = mavutil.mavlink_connection('udpin:0.0.0.0:14550')\nm.wait_heartbeat(timeout=10)\nm.mav.command_long_send(m.target_system, m.target_component, 400, 0, 1, 0, 0, 0, 0, 0, 0)"
+      },
+      "when": "\\.mav\\.\\w+_send\\(|target_system|arducopter_arm|set_mode\\("
+    },
+    {
+      "id": "pymavlink-blocking-recv-no-timeout",
+      "severity": "medium",
+      "files": "\\.py$",
+      "match": "\\.recv_match\\((?![^)]{0,300}timeout\\s*=)[^)]{0,300}blocking\\s*=\\s*True",
+      "message": "Blocking recv_match without timeout: when the link drops the controller hangs forever and stops sending setpoints or handling failsafes.",
+      "fix": "Pass timeout= (seconds) and handle None as link loss: retry, alert, or stop commanding.",
+      "see": "mavlink-control.md",
+      "examples": {
+        "path": "companion/link.py",
+        "bad": "ack = m.recv_match(type='COMMAND_ACK', blocking=True)",
+        "good": "ack = m.recv_match(type='COMMAND_ACK', blocking=True, timeout=3)"
+      }
+    },
+    {
+      "id": "pymavlink-arm-without-confirm",
+      "severity": "medium",
+      "files": "\\.py$",
+      "match": "\\.arducopter_arm\\(\\s*\\)",
+      "unless": "motors_armed_wait\\(|motors_armed\\(\\)|COMMAND_ACK",
+      "message": "Arm request sent without confirming the vehicle armed: a rejected pre-arm leaves the script proceeding to takeoff commands that are ignored or unsafe.",
+      "fix": "After arducopter_arm(), call motors_armed_wait() with a timeout or check COMMAND_ACK and the HEARTBEAT armed flag before the next step.",
+      "see": "mavlink-control.md",
+      "examples": {
+        "path": "scripts/takeoff.py",
+        "bad": "m.arducopter_arm()\nm.mav.command_long_send(m.target_system, m.target_component, 22, 0, 0, 0, 0, 0, 0, 0, 10)",
+        "good": "m.arducopter_arm()\nm.motors_armed_wait()\nm.mav.command_long_send(m.target_system, m.target_component, 22, 0, 0, 0, 0, 0, 0, 0, 10)"
+      }
+    },
+    {
+      "id": "pymavlink-numeric-mode",
+      "severity": "low",
+      "files": "\\.py$",
+      "match": "\\.set_mode\\(\\s*\\d+\\s*\\)",
+      "message": "Flight mode set by a raw number: custom mode numbers differ between ArduPilot vehicles and PX4, so the same code flies a different mode elsewhere.",
+      "fix": "Use names through the autopilot's mapping: m.set_mode(m.mode_mapping()['GUIDED']) or m.set_mode('GUIDED'); confirm via HEARTBEAT.",
+      "see": "mavlink-control.md",
+      "examples": {
+        "path": "mission/run.py",
+        "bad": "m.set_mode(4)",
+        "good": "m.set_mode(m.mode_mapping()['GUIDED'])"
+      }
+    },
+    {
+      "id": "rc-failsafe-disabled-param",
+      "severity": "high",
+      "files": "\\.(parm|param|params)$",
+      "match": "^FS_THR_ENABLE[ \\t,]+0(?:\\.0+)?[ \\t]*(?:#[^\\n]*)?$|\\tNAV_RCL_ACT\\t0(?:\\.0+)?\\t|^NAV_RCL_ACT[ \\t,]+0(?:\\.0+)?[ \\t]*(?:#[^\\n]*)?$",
+      "tests": true,
+      "message": "RC-loss failsafe disabled in the parameter file: if the radio link drops, the vehicle keeps its last command with no return or landing.",
+      "fix": "ArduPilot: FS_THR_ENABLE 1 (RTL) or 4 (SmartRTL or RTL); 3 is Land. PX4: NAV_RCL_ACT 2 (Return, default) or 3 (Land). Test in SITL.",
+      "see": "failsafes-sitl-testing.md",
+      "examples": {
+        "path": "vehicles/quad1/copter.parm",
+        "bad": "FS_GCS_ENABLE,1\nFS_THR_ENABLE,0\nFS_THR_VALUE,975",
+        "good": "FS_GCS_ENABLE,1\nFS_THR_ENABLE,1\nFS_THR_VALUE,975"
+      }
+    },
+    {
+      "id": "arming-checks-disabled-param",
+      "severity": "high",
+      "files": "\\.(parm|param|params|py|lua)$",
+      "match": "^ARMING_CHECK[ \\t,]+0(?:\\.0+)?[ \\t]*(?:#[^\\n]*)?$|\\tARMING_CHECK\\t0(?:\\.0+)?\\t|^ARMING_SKIPCHK[ \\t,]+-?[1-9]\\d*(?:\\.0+)?[ \\t]*(?:#[^\\n]*)?$|\\tARMING_SKIPCHK\\t-?[1-9]\\d*(?:\\.0+)?\\t|param_set_send\\(\\s*['\\\"]ARMING_CHECK['\\\"]\\s*,\\s*0\\b|param_set_send\\(\\s*['\\\"]ARMING_SKIPCHK['\\\"]\\s*,\\s*-?[1-9]|param:set\\(\\s*['\\\"]ARMING_CHECK['\\\"]\\s*,\\s*0\\s*\\)|param:set\\(\\s*['\\\"]ARMING_SKIPCHK['\\\"]\\s*,\\s*-?[1-9]\\d*\\s*\\)",
+      "tests": true,
+      "message": "Pre-arm checks disabled (ARMING_CHECK 0, or 4.7+ ARMING_SKIPCHK non-zero; -1 skips all): the vehicle arms with bad sensors, no GPS lock or bad config.",
+      "fix": "Keep ARMING_SKIPCHK 0 (4.7+) / ARMING_CHECK 1 (<=4.6); fix the check named in the PreArm message. 4.7 inverted the bitmask: re-check converted values.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "vehicles/hex/params.parm",
+        "bad": "ARMING_CHECK,0\nBATT_MONITOR,4",
+        "good": "ARMING_CHECK,1\nBATT_MONITOR,4"
+      }
+    },
+    {
+      "id": "mavsdk-grpc-api-on-v4",
+      "severity": "medium",
+      "files": "\\.py$",
+      "match": "^[ \\t]*from[ \\t]+mavsdk\\.(?:action|offboard|telemetry|mission|mission_raw|core|param|geofence|follow_me|camera|gimbal|ftp|info|calibration|failure|manual_control|tune|shell|log_files|transponder|mocap|rtk|server_utility|action_server|mission_raw_server|param_server|telemetry_server|component_metadata)[ \\t]+import\\b|\\b\\w+\\.connect\\(\\s*system_address\\s*=",
+      "unless": "mavsdk_grpc",
+      "message": "MAVSDK-Python 3.x (gRPC) API: since 4.0 `pip install mavsdk` is the native binding with another API, so this fails at import on a fresh install.",
+      "fix": "Pin mavsdk<4, or install mavsdk-grpc and `import mavsdk_grpc as mavsdk`, or port: mavsdk.asyncio Mavsdk + add_any_connection + first_autopilot + OffboardAsync.",
+      "see": "mavlink-control.md",
+      "examples": {
+        "path": "companion/offboard.py",
+        "bad": "from mavsdk import System\nfrom mavsdk.offboard import VelocityNedYaw\nasync def run():\n    drone = System()\n    await drone.connect(system_address='udpin://0.0.0.0:14540')\n",
+        "good": "from mavsdk.asyncio import Mavsdk, Configuration, ComponentType\nfrom mavsdk.asyncio.plugins.offboard import OffboardAsync, VelocityNedYaw\nasync def run():\n    m = Mavsdk(Configuration.create_with_component_type(ComponentType.GROUND_STATION))\n    await m.add_any_connection('udpin://0.0.0.0:14540')\n"
+      }
+    },
+    {
+      "id": "renamed-flight-params",
+      "severity": "medium",
+      "files": "\\.(parm|param|params)$",
+      "tests": true,
+      "match": "^(?:ARMING_CHECK|ANGLE_MAX|RTL_ALT|RTL_SPEED|RTL_ALT_FINAL|LAND_SPEED|LAND_SPEED_HIGH|LAND_ALT_LOW|WPNAV_\\w+|CIRCLE_RADIUS|LOIT_SPEED|LOIT_ACC_MAX|LOIT_BRK_ACCEL|LOIT_BRK_JERK|SYSID_THISMAV|SYSID_MYGCS|SYSID_ENFORCE|SR\\d_\\w+|PSC_POSZ_P|PSC_POSXY_P|PSC_VEL(?:XY|Z)_\\w+|PSC_ACCZ_\\w+|ATC_ACCEL_[RPY]_MAX|ATC_SLEW_YAW|AVOID_ANGLE_MAX)[ \\t,]+-?[\\d.]+[ \\t]*(?:#[^\\n]*)?$|^\\d+\\t\\d+\\t(?:COM_RC_OVERRIDE|COM_RC_STICK_OV|EKF2_EN_BOOT|EKF2_GPS_DELAY|EKF2_GPS_POS_[XYZ]|MOTFAIL_(?:LOW|HIGH)_OFF|MPC_LAND_RC_HELP|COM_OBC_LOSS_T|COM_KILL_DISARM|PWM_\\w+_TRIM)\\t",
+      "message": "Parameter name removed by Copter/Plane 4.7 or PX4 1.17/1.18: loading this file into current firmware sets nothing for it, so the vehicle keeps defaults.",
+      "fix": "Upgrade on the vehicle (first boot converts), then export a fresh file; map names with the ArduPilot param-name-changes page or the PX4 upgrade guide.",
+      "see": "failsafes-sitl-testing.md",
+      "examples": {
+        "path": "vehicles/quad1/copter.parm",
+        "bad": "RTL_ALT,3000\nWPNAV_SPEED,500\nSYSID_THISMAV,2",
+        "good": "RTL_ALT_M,30\nWP_SPD,5\nMAV_SYSID,2"
+      }
+    }
+  ]
+}

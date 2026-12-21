@@ -1,0 +1,79 @@
+# Routing benchmark: task <TAB> domain that must be in the top 3. Used by tests/v9.test.mjs and token-bench part 5.
+add a transactional outbox with RabbitMQ consumers	distributed-messaging
+send password reset emails with DKIM	messaging-notifications
+deploy a Cloudflare Worker with D1	serverless-edge
+PID motor control on ROS 2 robot	robotics-ros
+review my KiCad schematic power regulator	electronics-pcb
+Modbus TCP PLC SCADA	industrial-automation
+OpenSCAD enclosure for 3D printing	cad-3d-printing
+Verilog FIFO clock domain crossing	fpga-hdl
+YOLO object detection on camera	computer-vision
+hybrid search with pgvector and BM25	search-retrieval
+PostGIS nearest stores map	geospatial-maps
+GDPR data retention and consent	privacy-compliance
+بحث نصي عربي في المنتجات	search-retrieval
+خريطة المحلات القريبة	geospatial-maps
+إرسال إشعارات للهاتف	messaging-notifications
+قانون حماية المعطيات الشخصية 18-07	privacy-compliance
+طباعة ثلاثية الأبعاد علبة للدارة	cad-3d-printing
+fix React hydration error	frontend
+Stripe webhook idempotency	payments-commerce
+slow postgres query index	databases
+add chargily payments to my POS	payments-commerce
+websocket chat behind nginx	realtime-networking
+whisper transcription of darja audio	speech-voice
+ESP32 deep sleep and wifi reconnect	embedded-iot
+build an accessible modal dialog with focus trap	accessibility-a11y
+design tokens and a theme system in tailwind v4	css-design-systems
+scroll-driven animation with view transitions	web-animation
+react hook form with zod validation errors	forms-validation
+zustand store vs redux toolkit for cart state	state-management
+fix sitemap and canonical tags for google indexing	seo-technical
+make my app work offline with a service worker cache	pwa-offline
+build a recharts dashboard with d3 axes	data-visualization
+set up payload cms content models	headless-cms
+shopify app with a custom checkout extension	ecommerce-platforms
+woocommerce plugin hook in wordpress	wordpress-php
+export an excel report with openpyxl formulas	spreadsheets-office
+terraform module for an s3 bucket with state locking	infrastructure-as-code
+kubernetes ingress and hpa autoscaling	kubernetes-platform
+github actions release with semantic versioning	ci-cd-release
+turborepo monorepo cache misses	monorepo-build-systems
+publish an npm package with esm and cjs exports	package-publishing
+sbom and sigstore signing for my releases	supply-chain-security
+bug bounty recon on an in-scope target	bug-bounty-appsec
+aes-gcm encryption with key rotation	cryptography-engineering
+tcp keepalive and dns ttl issues	networking-protocols
+home assistant automation with zigbee sensors	home-automation
+px4 offboard mission with mavsdk	drones-uav
+read can bus frames from obd-ii	automotive-can
+real-time audio filter with juce	audio-dsp
+hls streaming with ffmpeg ladder	video-streaming
+webxr ar placement on quest	xr-ar-vr
+three.js scene with webgpu renderer	web-3d-webgpu
+fine-tune llama with lora and qlora	llm-finetuning
+rag chunking and reranking for pdf docs	rag-systems
+run qwen locally with llama.cpp gguf	local-llm-inference
+multi-agent orchestration with langgraph	ai-agents-orchestration
+collaborative filtering recommender	recommender-systems
+forecast sales with prophet	time-series-forecasting
+arabic text normalization and tokenization	arabic-nlp
+align dna reads with bwa	bioinformatics
+double-entry ledger for my pos	accounting-ledgers
+stock reorder points for warehouse inventory	inventory-supply-chain
+fhir patient resource api	healthcare-fhir
+moodle lms course quiz grading	edtech-lms
+parental control app that blocks websites	device-management-parental
+n8n workflow that syncs forms to sheets	workflow-automation
+ocr scanned invoices to pdf text	pdf-documents-ocr
+scrape product prices with playwright	web-scraping
+rollback netcode for a fighting game	multiplayer-netcode
+yocto image for a raspberry pi	embedded-linux
+dijkstra shortest path complexity	algorithms-data-structures
+qiskit circuit for grover search	quantum-computing
+integrate the google calendar api oauth	api-integrations
+build a ratatui dashboard for server logs	tui-apps
+تطبيق مراقبة أبوية للأطفال	device-management-parental
+درون يطير وحده بمهمة	drones-uav
+تدريب نموذج لغوي على بياناتي	llm-finetuning
+بناء واجهة سطر أوامر تفاعلية	cli-tools

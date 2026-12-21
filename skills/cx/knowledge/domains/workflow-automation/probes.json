@@ -1,0 +1,184 @@
+{
+  "domain": "workflow-automation",
+  "probes": [
+    {
+      "id": "n8n-env-access-unblocked",
+      "severity": "high",
+      "files": "(\\.ya?ml|Dockerfile|\\.env\\.(example|sample|template)|\\.tf)$",
+      "match": "N8N_BLOCK_ENV_ACCESS_IN_NODE[\"']?\\s*[:=]\\s*[\"']?false",
+      "message": "n8n Code nodes and expressions can read every env var (DB password, encryption key) of the n8n process, so every workflow editor can exfiltrate them.",
+      "fix": "Keep N8N_BLOCK_ENV_ACCESS_IN_NODE=true (default since 2.0); pass values through n8n credentials or variables instead of $env.",
+      "see": "n8n-self-hosting.md",
+      "examples": {
+        "path": "docker-compose.yml",
+        "bad": "services:\n  n8n:\n    environment:\n      N8N_BLOCK_ENV_ACCESS_IN_NODE: \"false\"",
+        "good": "services:\n  n8n:\n    environment:\n      N8N_BLOCK_ENV_ACCESS_IN_NODE: \"true\""
+      }
+    },
+    {
+      "id": "n8n-runners-insecure-mode",
+      "severity": "high",
+      "files": "(\\.ya?ml|Dockerfile|\\.env\\.(example|sample|template)|\\.tf)$",
+      "match": "N8N_RUNNERS_INSECURE_MODE[\"']?\\s*[:=]\\s*[\"']?true",
+      "message": "Task runners in insecure mode re-enable features 2.0 blocked; Code-node sandbox escapes then reach the host more easily.",
+      "fix": "Remove N8N_RUNNERS_INSECURE_MODE; rewrite Code nodes that needed it (no $evaluateExpression, no env, no child_process).",
+      "see": "n8n-self-hosting.md",
+      "examples": {
+        "path": "deploy/compose.yaml",
+        "bad": "environment:\n  - N8N_RUNNERS_ENABLED=true\n  - N8N_RUNNERS_INSECURE_MODE=true",
+        "good": "environment:\n  - N8N_RUNNERS_ENABLED=true"
+      }
+    },
+    {
+      "id": "n8n-execute-command-enabled",
+      "severity": "high",
+      "files": "(\\.ya?ml|Dockerfile|\\.env\\.(example|sample|template)|\\.tf)$",
+      "match": "NODES_EXCLUDE[\"']?\\s*[:=]\\s*[\"']?\\[\\s*\\]",
+      "message": "NODES_EXCLUDE=[] re-enables Execute Command and Local File Trigger: every workflow editor gets a shell on the n8n host.",
+      "fix": "Keep the default exclusions; expose the one command you need as a small authenticated internal HTTP service and call it with HTTP Request.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "docker-compose.yml",
+        "bad": "    environment:\n      NODES_EXCLUDE: \"[]\"",
+        "good": "    environment:\n      N8N_HOST: flows.example.com"
+      }
+    },
+    {
+      "id": "n8n-no-encryption-key",
+      "severity": "medium",
+      "files": "^(?!(.*/)?Chart\\.ya?ml$).*\\.ya?ml$",
+      "match": "image:\\s*[\"']?(docker\\.n8n\\.io\\/)?n8nio\\/n8n\\b",
+      "unless": "N8N_ENCRYPTION_KEY|env_file|envFrom",
+      "message": "n8n runs without an explicit N8N_ENCRYPTION_KEY: the key lives only in the volume, so a lost volume or a new worker makes all credentials unreadable.",
+      "fix": "Set N8N_ENCRYPTION_KEY from a secret store on main, workers and webhook processes, and back it up with the database.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "docker-compose.yml",
+        "bad": "services:\n  n8n:\n    image: docker.n8n.io/n8nio/n8n:3.6.8\n    environment:\n      DB_TYPE: postgresdb",
+        "good": "services:\n  n8n:\n    image: docker.n8n.io/n8nio/n8n:3.6.8\n    environment:\n      DB_TYPE: postgresdb\n      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY}"
+      }
+    },
+    {
+      "id": "n8n-image-unpinned",
+      "severity": "medium",
+      "files": "(\\.ya?ml|Dockerfile)$",
+      "match": "^(?![ \\t]*repository:)[^\\n]{0,200}n8nio\\/n8n(:(latest|stable|beta|next))?[\"']?\\s*$",
+      "message": "n8n image is unpinned: a restart can jump a major version (2.0 and 3.0 removed nodes and changed defaults) and break published workflows.",
+      "fix": "Pin an exact tag (for example n8nio/n8n:3.6.8), read the breaking-changes page and the Migration Report before bumping it.",
+      "see": "n8n-self-hosting.md",
+      "examples": {
+        "path": "docker-compose.yml",
+        "bad": "services:\n  n8n:\n    image: n8nio/n8n:latest",
+        "good": "services:\n  n8n:\n    image: n8nio/n8n:3.6.8"
+      }
+    },
+    {
+      "id": "n8n-webhook-without-auth",
+      "severity": "medium",
+      "files": "\\.json$",
+      "when": "n8n-nodes-base\\.webhook\"",
+      "match": "\"type\"\\s*:\\s*\"n8n-nodes-base\\.webhook\"",
+      "unless": "\"authentication\"\\s*:\\s*\"(?!none\")\\w+\"|n8n-nodes-base\\.crypto|timingSafeEqual|createHmac",
+      "message": "n8n Webhook node accepts anonymous requests and nothing in the workflow verifies a signature: anyone with the URL can trigger its side effects.",
+      "fix": "Set Header/Basic/JWT authentication on the Webhook node, or verify the provider's HMAC over the raw body before any side effect.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "workflows/orders.json",
+        "bad": "{\"nodes\":[{\"parameters\":{\"path\":\"orders\",\"httpMethod\":\"POST\"},\"name\":\"Webhook\",\"type\":\"n8n-nodes-base.webhook\"}]}",
+        "good": "{\"nodes\":[{\"parameters\":{\"path\":\"orders\",\"httpMethod\":\"POST\",\"authentication\":\"headerAuth\"},\"name\":\"Webhook\",\"type\":\"n8n-nodes-base.webhook\"}]}"
+      }
+    },
+    {
+      "id": "n8n-secret-in-node-parameters",
+      "severity": "high",
+      "files": "\\.json$",
+      "when": "n8n-nodes-base\\.httpRequest",
+      "flags": "i",
+      "match": "\"name\"\\s*:\\s*\"(authorization|x-api-key|api[_-]?key)\"\\s*,\\s*\"value\"\\s*:\\s*\"(bearer\\s+|basic\\s+)?[a-z0-9_\\-.]{16,}\"",
+      "message": "An API secret is typed into an HTTP Request node parameter: it is exported with the workflow JSON, visible to every editor and in git.",
+      "fix": "Move it into an n8n credential (Header Auth or the service's credential type), rotate the exposed key, and reference the credential from the node.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "workflows/sync.json",
+        "bad": "{\"type\":\"n8n-nodes-base.httpRequest\",\"parameters\":{\"headerParameters\":{\"parameters\":[{\"name\":\"Authorization\",\"value\":\"Bearer abcdefghijklmnopqrstuvwx\"}]}}}",
+        "good": "{\"type\":\"n8n-nodes-base.httpRequest\",\"parameters\":{\"authentication\":\"genericCredentialType\",\"genericAuthType\":\"httpHeaderAuth\"},\"credentials\":{\"httpHeaderAuth\":{\"id\":\"7\",\"name\":\"CRM token\"}}}"
+      }
+    },
+    {
+      "id": "node-red-editor-open",
+      "severity": "high",
+      "files": "(^|\\/)settings\\.js$",
+      "when": "flowFile|uiPort|functionGlobalContext",
+      "match": "module\\.exports\\s*=\\s*\\{",
+      "unless": "^\\s*adminAuth\\s*:",
+      "message": "Node-RED settings have no adminAuth: anyone who reaches the port can edit and deploy flows, which means running code on the host.",
+      "fix": "Add adminAuth (credentials with bcrypt hashes from `node-red admin hash-pw`, or an OpenID strategy), serve over HTTPS and bind uiHost to 127.0.0.1 behind a proxy.",
+      "see": "low-code-platforms.md",
+      "examples": {
+        "path": "node-red/settings.js",
+        "bad": "module.exports = {\n    flowFile: 'flows.json',\n    uiPort: process.env.PORT || 1880,\n    //adminAuth: {\n    //    type: \"credentials\",\n};",
+        "good": "module.exports = {\n    flowFile: 'flows.json',\n    uiPort: process.env.PORT || 1880,\n    adminAuth: {\n        type: \"credentials\",\n        users: [{ username: \"admin\", password: process.env.NR_ADMIN_HASH, permissions: \"*\" }]\n    },\n};"
+      }
+    },
+    {
+      "id": "node-red-plaintext-credentials",
+      "severity": "high",
+      "files": "(^|\\/)settings\\.js$",
+      "match": "credentialSecret\\s*:\\s*false",
+      "message": "credentialSecret: false stores every Node-RED credential in plain text in flows_cred.json, which ends up in backups and git.",
+      "fix": "Set credentialSecret from an env var (and back it up); rotate any credential already committed in plain text.",
+      "see": "low-code-platforms.md",
+      "examples": {
+        "path": "settings.js",
+        "bad": "module.exports = {\n  credentialSecret: false,\n};",
+        "good": "module.exports = {\n  credentialSecret: process.env.NODE_RED_CREDENTIAL_SECRET,\n};"
+      }
+    },
+    {
+      "id": "temporal-go-nondeterministic",
+      "severity": "high",
+      "files": "\\.go$",
+      "when": "go\\.temporal\\.io\\/sdk\\/workflow",
+      "match": "func\\s+\\w+\\(\\s*ctx\\s+workflow\\.Context[^)]{0,200}\\)[^{]{0,120}\\{(?:(?!\\nfunc\\s|SideEffect\\()[\\s\\S]){0,2000}?\\b(time\\.Now\\(\\)|time\\.Sleep\\(|rand\\.\\w+\\(|go func\\b)",
+      "message": "Temporal Go workflow uses wall clock, sleep, randomness or a goroutine: replay diverges and executions fail with nondeterminism errors.",
+      "fix": "Use workflow.Now(ctx), workflow.Sleep, workflow.SideEffect or activities, and workflow.Go instead of go; add a replay test.",
+      "see": "temporal-durable.md",
+      "examples": {
+        "path": "internal/flows/order.go",
+        "bad": "import \"go.temporal.io/sdk/workflow\"\n\nfunc OrderWorkflow(ctx workflow.Context, id string) error {\n\tdeadline := time.Now().Add(24 * time.Hour)\n\t_ = deadline\n\treturn nil\n}",
+        "good": "import \"go.temporal.io/sdk/workflow\"\n\nfunc OrderWorkflow(ctx workflow.Context, id string) error {\n\tdeadline := workflow.Now(ctx).Add(24 * time.Hour)\n\t_ = deadline\n\treturn nil\n}\n\nfunc ChargeActivity(ctx context.Context, id string) error {\n\tlog.Println(time.Now())\n\treturn nil\n}"
+      }
+    },
+    {
+      "id": "temporal-python-nondeterministic",
+      "severity": "medium",
+      "files": "\\.py$",
+      "when": "@workflow\\.defn",
+      "match": "@workflow\\.(?:run|signal|update|query)\\b[^\\n]{0,80}\\n(?:[ \\t]{0,40}@[^\\n]{0,200}\\n){0,3}[ \\t]{0,40}(?:async[ \\t]+)?def[ \\t]+\\w+\\([^)]{0,300}\\)[^\\n]{0,80}:\\n(?:[ \\t]{1,40}(?![ \\t])[^\\n]{0,200}\\n|[ \\t]{0,40}\\n){0,60}?[ \\t]{1,40}(?![ \\t])[^\\n]{0,200}?\\b(time\\.sleep\\(|datetime\\.(now|utcnow)\\(|random\\.(random|randint|choice|uniform)\\(|uuid\\.uuid4\\(\\))",
+      "message": "Temporal Python workflow module calls wall-clock, sleep, random or uuid4 directly: replay is nondeterministic and the sandbox may fail the task.",
+      "fix": "Use workflow.now(), asyncio.sleep/workflow.sleep, workflow.random() and workflow.uuid4(); move other side effects into activities.",
+      "see": "temporal-durable.md",
+      "examples": {
+        "path": "app/workflows.py",
+        "bad": "@workflow.defn\nclass Onboard:\n    @workflow.run\n    async def run(self, uid: str) -> str:\n        started = datetime.now()\n        return str(started)",
+        "good": "@workflow.defn\nclass Onboard:\n    @workflow.run\n    async def run(self, uid: str) -> str:\n        started = workflow.now()\n        return str(started)"
+      }
+    },
+    {
+      "id": "apps-script-row-race",
+      "severity": "medium",
+      "files": "\\.(gs|js|ts)$",
+      "when": "SpreadsheetApp",
+      "match": "(?<!(?:delete|insert)Rows(?:After|Before)?\\(\\s*)\\b\\w+\\.getLastRow\\(\\)\\s*\\+\\s*1",
+      "unless": "LockService",
+      "message": "Apps Script computes the next row with getLastRow()+1 without a lock: concurrent doPost/trigger runs write the same row and lose data.",
+      "fix": "Wrap the read-modify-write in LockService.getScriptLock() with tryLock(ms), or use appendRow; dedupe by a natural key.",
+      "see": "low-code-platforms.md",
+      "examples": {
+        "path": "src/Code.gs",
+        "bad": "function doPost(e) {\n  const sh = SpreadsheetApp.getActive().getSheetByName('Orders');\n  sh.getRange(sh.getLastRow() + 1, 1, 1, 2).setValues([[e.parameter.id, new Date()]]);\n}",
+        "good": "function doPost(e) {\n  const lock = LockService.getScriptLock();\n  if (!lock.tryLock(10000)) return;\n  try {\n    const sh = SpreadsheetApp.getActive().getSheetByName('Orders');\n    sh.getRange(sh.getLastRow() + 1, 1, 1, 2).setValues([[e.parameter.id, new Date()]]);\n  } finally { lock.releaseLock(); }\n}"
+      }
+    }
+  ]
+}

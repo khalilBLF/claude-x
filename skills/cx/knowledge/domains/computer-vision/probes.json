@@ -1,0 +1,155 @@
+{
+  "domain": "computer-vision",
+  "probes": [
+    {
+      "id": "imread-unchecked",
+      "severity": "medium",
+      "files": "\\.py$",
+      "match": "^\\s*(\\w+)\\s*=\\s*cv2\\.imread\\(",
+      "unless": "is None|is not None|if not \\w+\\s*:|\\.size\\s*==\\s*0|assert \\w+ is",
+      "message": "cv2.imread returns None on a bad path or format instead of raising: the failure surfaces later as a confusing NoneType error or a silent skip.",
+      "fix": "Check right after reading: if img is None: raise FileNotFoundError(path). For unicode paths on Windows use cv2.imdecode(np.fromfile(path, np.uint8), ...).",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "app/infer.py",
+        "bad": "import cv2\nimg = cv2.imread(path)\nh, w = img.shape[:2]",
+        "good": "import cv2\nimg = cv2.imread(path)\nif img is None:\n    raise FileNotFoundError(path)\nh, w = img.shape[:2]"
+      }
+    },
+    {
+      "id": "bgr-shown-or-fed-as-rgb",
+      "severity": "medium",
+      "files": "\\.py$",
+      "when": "cv2\\.imread\\(|cv2\\.VideoCapture\\(",
+      "match": "^[^#\\n]*\\b(plt\\.imshow|Image\\.fromarray|to_pil_image|st\\.image)\\(\\s*(img|image|frame|im|bgr|orig|src|im0|img0|raw)\\s*[,)]",
+      "unless": "cvtColor|COLOR_BGR2RGB|COLOR_BGR2GRAY|\\[\\s*\\.\\.\\.\\s*,\\s*::-1\\s*\\]|\\[\\s*:\\s*,\\s*:\\s*,\\s*::-1\\s*\\]|IMREAD_COLOR_RGB|IMREAD_GRAYSCALE|channels=.BGR|cv2\\.imread\\([^)\\n]{1,80},\\s*0\\s*\\)",
+      "message": "OpenCV frames are BGR but go to an RGB consumer (matplotlib, PIL, torchvision, Streamlit) unconverted: colours swap and models lose accuracy silently.",
+      "fix": "Convert once at the boundary: rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB) (or read with IMREAD_COLOR_RGB where available).",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "notebooks/show.py",
+        "bad": "import cv2\nfrom PIL import Image\nimg = cv2.imread('a.jpg')\npil = Image.fromarray(img)",
+        "good": "import cv2\nfrom PIL import Image\nimg = cv2.imread('a.jpg')\npil = Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))"
+      }
+    },
+    {
+      "id": "resize-dsize-height-first",
+      "severity": "medium",
+      "files": "\\.py$",
+      "match": "cv2\\.resize\\([^,()]{1,60},\\s*\\(\\s*(h|height|H|rows|img_h|new_h|out_h)\\s*,\\s*(w|width|W|cols|img_w|new_w|out_w)\\s*\\)",
+      "message": "cv2.resize takes dsize as (width, height); passing (h, w) transposes the size and stretches every non-square image.",
+      "fix": "Pass (w, h): cv2.resize(img, (w, h)), or use fx/fy scale factors.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/preprocess.py",
+        "bad": "out = cv2.resize(img, (h, w))",
+        "good": "out = cv2.resize(img, (w, h))"
+      }
+    },
+    {
+      "id": "shape-unpacked-as-width-height",
+      "severity": "medium",
+      "files": "\\.py$",
+      "match": "^\\s*(w|width|W|img_w)\\s*,\\s*(h|height|H|img_h)\\s*(,\\s*\\w+\\s*)?=\\s*[\\w.\\[\\]]+\\.shape\\b(?![^\\n]{0,12}::-1)",
+      "message": "NumPy image shape is (height, width, channels): unpacking it as w, h swaps the axes and breaks crops, boxes and resizes on non-square images.",
+      "fix": "h, w = img.shape[:2] (and keep (x, y) / (w, h) order only for OpenCV size and point arguments).",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/crop.py",
+        "bad": "w, h = frame.shape[:2]\ncx, cy = w // 2, h // 2",
+        "good": "h, w = frame.shape[:2]\ncx, cy = w // 2, h // 2"
+      }
+    },
+    {
+      "id": "uint8-wraparound-math",
+      "severity": "medium",
+      "files": "\\.py$",
+      "when": "cv2\\.|imread|np\\.uint8",
+      "match": "=\\s*(img|image|gray|roi)\\s*(\\+|-|\\*)\\s*\\d+\\s*$",
+      "unless": "astype\\(\\s*(np\\.)?(float|int16|int32)|np\\.clip|cv2\\.(add|subtract|convertScaleAbs)",
+      "message": "Arithmetic on uint8 images wraps around (250 + 10 = 4): bright pixels turn dark and contrast changes produce speckles.",
+      "fix": "Use saturating OpenCV ops (cv2.add, cv2.convertScaleAbs) or compute in float32 and np.clip(..., 0, 255).astype(np.uint8).",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/augment.py",
+        "bad": "img = cv2.imread(p)\nbright = img + 40",
+        "good": "img = cv2.imread(p)\nbright = cv2.add(img, (40, 40, 40, 0))"
+      }
+    },
+    {
+      "id": "rtsp-read-without-latest-frame",
+      "severity": "low",
+      "files": "\\.py$",
+      "match": "VideoCapture\\(\\s*f?['\"]rtsps?://",
+      "unless": "Thread|threading|multiprocessing|Queue|asyncio|CAP_PROP_BUFFERSIZE|\\.grab\\(\\)",
+      "message": "RTSP stream read in the processing loop: frames queue in the decoder while the model runs, so results lag seconds behind real time.",
+      "fix": "Read in a thread that keeps only the latest frame (drop old ones), and process that; reconnect with backoff on read failure.",
+      "see": "video-data-eval.md",
+      "examples": {
+        "path": "services/camera.py",
+        "bad": "cap = cv2.VideoCapture('rtsp://cam.local/stream1')\nwhile True:\n    ok, frame = cap.read()\n    run_model(frame)",
+        "good": "import threading\ncap = cv2.VideoCapture('rtsp://cam.local/stream1')\nthreading.Thread(target=reader, args=(cap,), daemon=True).start()"
+      }
+    },
+    {
+      "id": "ort-session-implicit-providers",
+      "severity": "low",
+      "files": "\\.py$",
+      "match": "InferenceSession\\((?:(?!providers)[^()\\n]){1,160}\\)",
+      "unless": "providers\\s*=",
+      "message": "ONNX Runtime session without explicit providers: GPU builds expect them since ORT 1.10, and a missing CUDA library silently leaves inference on CPU.",
+      "fix": "Pass providers=[\"CUDAExecutionProvider\", \"CPUExecutionProvider\"] (or TensorRT/OpenVINO) and log sess.get_providers() at startup.",
+      "see": "inference-deployment.md",
+      "examples": {
+        "path": "app/model.py",
+        "bad": "import onnxruntime as ort\nsess = ort.InferenceSession('yolo.onnx')",
+        "good": "import onnxruntime as ort\nsess = ort.InferenceSession('yolo.onnx', providers=['CUDAExecutionProvider', 'CPUExecutionProvider'])"
+      }
+    },
+    {
+      "id": "ultralytics-in-permissive-project",
+      "severity": "medium",
+      "files": "(^|/)(pyproject\\.toml|setup\\.cfg|package\\.json)$",
+      "when": "ultralytics",
+      "match": "^\\s*\"?license\"?\\s*[=:]\\s*(\\{[^}\\n]{0,40})?[\"'](MIT|Apache-2\\.0|Apache 2\\.0|BSD[\\w-]{0,10}|ISC|Proprietary|LicenseRef-Proprietary|UNLICENSED)",
+      "flags": "i",
+      "message": "Project declares a permissive or proprietary licence but depends on Ultralytics YOLO (AGPL-3.0 or paid Enterprise): shipping it may breach the licence.",
+      "fix": "Get an Ultralytics Enterprise licence, release under AGPL-3.0, or switch to a permissively licensed detector (e.g. RF-DETR N/S/M/L, YOLOX); record the decision.",
+      "see": "inference-deployment.md",
+      "examples": {
+        "path": "pyproject.toml",
+        "bad": "[project]\nname = \"shelf-counter\"\nlicense = \"MIT\"\ndependencies = [\"ultralytics>=8.3\", \"opencv-python-headless\"]",
+        "good": "[project]\nname = \"shelf-counter\"\nlicense = \"AGPL-3.0-only\"\ndependencies = [\"ultralytics>=8.3\", \"opencv-python-headless\"]"
+      }
+    },
+    {
+      "id": "cv2-findcontours-three-values",
+      "severity": "medium",
+      "files": "\\.py$",
+      "match": "^\\s*\\w+\\s*,\\s*\\w+\\s*,\\s*\\w+\\s*=\\s*cv2\\.findContours\\(",
+      "message": "OpenCV 3 unpacking of findContours: OpenCV 4 and 5 return (contours, hierarchy), so this raises ValueError on current installs.",
+      "fix": "contours, hierarchy = cv2.findContours(...); for code that must run on 3.x too, take the last two items of the returned tuple.",
+      "see": "MODULE.md#failure-catalog",
+      "examples": {
+        "path": "inspect/blobs.py",
+        "bad": "_, contours, hierarchy = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)",
+        "good": "contours, hierarchy = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)"
+      }
+    },
+    {
+      "id": "detector-eval-high-conf",
+      "severity": "medium",
+      "files": "\\.py$",
+      "when": "ultralytics|rfdetr",
+      "match": "\\.val\\([^)]{0,300}\\bconf\\s*=\\s*0?\\.(0[5-9]|[1-9])",
+      "message": "Validation run with a deployment-style confidence threshold: mAP is computed on a truncated precision-recall curve and reads too low or not comparable.",
+      "fix": "Evaluate with conf near 0.001 (the framework default) and pick the operating threshold separately on the validation set.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "train/evaluate.py",
+        "bad": "from ultralytics import YOLO\nmetrics = YOLO('best.pt').val(data='data.yaml', conf=0.25)",
+        "good": "from ultralytics import YOLO\nmetrics = YOLO('best.pt').val(data='data.yaml', conf=0.001)"
+      }
+    }
+  ]
+}

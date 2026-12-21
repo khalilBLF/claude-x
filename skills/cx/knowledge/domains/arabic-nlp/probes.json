@@ -1,0 +1,175 @@
+{
+  "domain": "arabic-nlp",
+  "probes": [
+    {
+      "id": "non-ascii-stripped-from-arabic",
+      "severity": "medium",
+      "files": "\\.(py|ipynb|m?[jt]sx?)$",
+      "when": "[\u0600-\u06FF]|[Aa]rabic|darja|[Aa]rabizi|camel_tools",
+      "match": "\\[\\^a-zA-Z0-9[^\\]\\n]{0,12}\\]|\\[\\^\\\\x00-\\\\x7[fF]\\]|\\.encode\\(\\s*['\"]ascii['\"]\\s*,\\s*(?:errors\\s*=\\s*)?['\"]ignore['\"]\\s*\\)|strip_accents\\s*=\\s*['\"]ascii['\"]",
+      "message": "ASCII-only cleaning on text that contains Arabic: every Arabic letter is deleted, so features, search keys or labels end up empty.",
+      "fix": "Keep letters of all scripts: re.sub(r'[^\\w\\s]', '', s) in Python 3 (Unicode-aware), or /[^\\p{L}\\p{N}\\s]/gu in JS; normalize Arabic instead of stripping it.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "nlp/clean.py",
+        "bad": "# clean arabic reviews\ntext = re.sub(r'[^a-zA-Z0-9\\s]', '', text)",
+        "good": "# clean arabic reviews\ntext = re.sub(r'[^\\w\\s]', '', text)"
+      }
+    },
+    {
+      "id": "js-ascii-word-class-on-arabic",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?)$",
+      "when": "[\u0600-\u06FF]|[Aa]rabic|darja|[Aa]rabizi",
+      "match": "\\.(?:match|matchAll|split|replace|replaceAll|test)\\(\\s*/[^/\\n]{0,40}\\\\[wWb][^/\\n]{0,40}/[a-z]{0,6}",
+      "unless": "\\\\p\\{L",
+      "message": "JavaScript \\w, \\W and \\b are ASCII-only, even with the u flag: Arabic words are dropped or split into nothing.",
+      "fix": "Use Unicode property classes with the u flag, marks included: s.match(/[\\p{L}\\p{M}\\p{N}]+/gu), or Intl.Segmenter('ar', { granularity: 'word' }).",
+      "see": "normalization-and-tokenization.md",
+      "examples": {
+        "path": "src/nlp/tokenize.ts",
+        "bad": "// tokenize arabic comments\nexport const tokens = (s: string) => s.toLowerCase().split(/\\W+/).filter(Boolean);",
+        "good": "// tokenize arabic comments\nexport const tokens = (s: string) => s.toLowerCase().match(/[\\p{L}\\p{M}\\p{N}]+/gu) ?? [];"
+      }
+    },
+    {
+      "id": "js-letter-class-splits-diacritics",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|vue|svelte)$",
+      "when": "[\u0600-\u06FF]|[Aa]rabic|darja|[Aa]rabizi",
+      "match": "\\[\\\\p\\{L\\}(?:\\\\p\\{N\\}|\\\\d)?\\][+*]|\\[(?:\\\\p\\{N\\}|\\\\d)\\\\p\\{L\\}\\][+*]",
+      "unless": "\\\\p\\{L\\}\\\\p\\{M|\\\\p\\{M\\}\\\\p\\{L|dediac|\\\\u064[bB]|\\\\u\\{64[bB]\\}",
+      "message": "Token class [\\p{L}\\p{N}] has no \\p{M}: vocalized Arabic words (harakat, shadda) split into single letters, so search and counts break on lessons and names.",
+      "fix": "Add marks to the class and strip them after if needed: s.match(/[\\p{L}\\p{M}\\p{N}]+/gu), or Intl.Segmenter('ar', { granularity: 'word' }).",
+      "see": "normalization-and-tokenization.md",
+      "examples": {
+        "path": "src/nlp/words.ts",
+        "bad": "// arabic lessons\nexport const words = (s: string) => s.match(/[\\p{L}\\p{N}]+/gu) ?? [];",
+        "good": "// arabic lessons\nexport const words = (s: string) => s.match(/[\\p{L}\\p{M}\\p{N}]+/gu) ?? [];"
+      }
+    },
+    {
+      "id": "hf-pipeline-default-english-model",
+      "severity": "medium",
+      "files": "\\.(py|ipynb)$",
+      "when": "[\u0600-\u06FF]|[Aa]rabic|darja|[Aa]rabizi",
+      "match": "\\bpipeline\\(\\s*(?:task\\s*=\\s*)?\\\\?['\"](?:sentiment-analysis|text-classification|ner|token-classification|zero-shot-classification|fill-mask|question-answering|summarization)\\\\?['\"]\\s*\\)",
+      "message": "transformers pipeline() without model= loads an English default (SST-2 DistilBERT, CoNLL-03 English NER, BART-MNLI): Arabic input gets confident nonsense.",
+      "fix": "Pass an Arabic or multilingual model chosen on your data and pin it: pipeline('text-classification', model=MODEL_ID, revision=REV).",
+      "see": "MODULE.md#failure-catalog",
+      "examples": {
+        "path": "nlp/sentiment.py",
+        "bad": "# arabic reviews\nclf = pipeline(\"sentiment-analysis\")\n",
+        "good": "# arabic reviews\nclf = pipeline(\"text-classification\", model=MODEL_ID, revision=MODEL_REV)\n"
+      }
+    },
+    {
+      "id": "nfd-mark-strip-folds-hamza",
+      "severity": "low",
+      "files": "\\.(py|ipynb|m?[jt]sx?)$",
+      "when": "(?:[\u0600-\u06FF]|[Aa]rabic|darja)[\\s\\S]{0,8000}NFK?D|NFK?D[\\s\\S]{0,8000}(?:[\u0600-\u06FF]|[Aa]rabic|darja)",
+      "match": "category\\(\\s*\\w+\\s*\\)\\s*!=\\s*['\"]Mn['\"]|\\bnot\\s+unicodedata\\.combining\\(|\\.replace\\(\\s*/\\[?\\\\p\\{(?:M|Mn|Diacritic)\\}",
+      "unless": "match_key|norm_match|search_key|slug",
+      "message": "NFD/NFKD + drop combining marks on Arabic also folds hamza: أ إ آ become ا, ؤ becomes و, ئ becomes ي, so stored names and display text change.",
+      "fix": "Use it only to build a match/search key; for model text use dediac_ar or an explicit harakat range, and keep the original for display.",
+      "see": "normalization-and-tokenization.md",
+      "examples": {
+        "path": "nlp/clean.py",
+        "bad": "# arabic names\ndef clean(s):\n    return ''.join(c for c in unicodedata.normalize('NFD', s) if unicodedata.category(c) != 'Mn')\n",
+        "good": "# arabic names\ndef clean(s):\n    return dediac_ar(unicodedata.normalize('NFC', s))\n"
+      }
+    },
+    {
+      "id": "incomplete-arabic-diacritic-range",
+      "severity": "low",
+      "files": "\\.(py|ipynb|m?[jt]sx?|sql)$",
+      "match": "\\\\u064[bB]-\\\\u0652\\]|\\\\u\\{64[bB]\\}-\\\\u\\{652\\}\\]|\u064B-\u0652\\]",
+      "unless": "0670|0653|065[fF]|dediac|06[dD]6",
+      "message": "Diacritic removal covers only U+064B-0652: superscript alef (U+0670), maddah and hamza marks (U+0653-065F) survive and split word forms.",
+      "fix": "Remove U+0610-061A, U+064B-065F, U+0670 and U+06D6-06ED (plus tatweel U+0640 if intended), or call camel-tools dediac_ar.",
+      "see": "normalization-and-tokenization.md",
+      "examples": {
+        "path": "nlp/normalize.py",
+        "bad": "DIAC = re.compile(r'[\\u064B-\\u0652]')",
+        "good": "DIAC = re.compile(r'[\\u0610-\\u061A\\u064B-\\u065F\\u0670\\u06D6-\\u06ED]')"
+      }
+    },
+    {
+      "id": "english-only-transformer-on-arabic",
+      "severity": "medium",
+      "files": "\\.(py|ipynb|m?[jt]sx?)$",
+      "when": "[\u0600-\u06FF]|[Aa]rabic|darja|[Aa]rabizi",
+      "match": "['\"](?:bert-base-(?:un)?cased|bert-large-(?:un)?cased|distilbert-base-(?:un)?cased|roberta-(?:base|large))['\"]",
+      "message": "English-only pretrained model on Arabic text: its vocabulary barely covers Arabic letters, so tokens become [UNK] or single characters.",
+      "fix": "Pick an Arabic or multilingual model measured on your data (CAMeLBERT, AraBERT, DziriBERT for Algerian, XLM-R) and pin its revision.",
+      "see": "embeddings-and-llm-evaluation.md",
+      "examples": {
+        "path": "train/classifier.py",
+        "bad": "# arabic sentiment\ntok = AutoTokenizer.from_pretrained('bert-base-uncased')",
+        "good": "# arabic sentiment\ntok = AutoTokenizer.from_pretrained('alger-ia/dziribert', revision=REV)"
+      }
+    },
+    {
+      "id": "english-only-embedding-on-arabic",
+      "severity": "medium",
+      "files": "\\.(py|ipynb|m?[jt]sx?)$",
+      "when": "[\u0600-\u06FF]|[Aa]rabic|darja|[Aa]rabizi",
+      "match": "['\"](?:sentence-transformers/|Xenova/)?all-(?:MiniLM-L6-v2|MiniLM-L12-v2|mpnet-base-v2|distilroberta-v1)['\"]",
+      "message": "English-only sentence embedding model used for Arabic: similarity scores are close to noise for Arabic and darja text.",
+      "fix": "Evaluate multilingual or Arabic-centric embedding models on your own Arabic queries per variety, use the winner and keep its required prefixes.",
+      "see": "embeddings-and-llm-evaluation.md",
+      "examples": {
+        "path": "search/embed.py",
+        "bad": "# embed arabic product titles\nmodel = SentenceTransformer('all-MiniLM-L6-v2')",
+        "good": "# embed arabic product titles\nmodel = SentenceTransformer(EMBED_MODEL_ID, revision=EMBED_REV)  # chosen by arabic eval"
+      }
+    },
+    {
+      "id": "arabizi-digits-replaced-globally",
+      "severity": "medium",
+      "files": "\\.(py|ipynb|m?[jt]sx?)$",
+      "match": "\\.replace(?:All)?\\(\\s*['\"][235679]['\"]\\s*,\\s*['\"][\u0621-\u064A]['\"]|\\.replace(?:All)?\\(\\s*/[235679]/g?\\s*,\\s*['\"][\u0621-\u064A]['\"]|maketrans\\(\\s*\\{\\s*['\"][235679]['\"]\\s*:",
+      "unless": "\\(\\?<!|isdigit|lexicon",
+      "message": "Arabizi digits converted with a global replace: prices, phone numbers and model names become Arabic letters ('3000' turns into an ain and zeros).",
+      "fix": "Convert only tokens that mix Latin letters and Arabizi digits, through a lexicon learned from your data; leave pure numbers untouched.",
+      "see": "dialects-arabizi-codeswitching.md",
+      "examples": {
+        "path": "nlp/arabizi.py",
+        "bad": "def to_arabic(s):\n    return s.replace('3', '\u0639').replace('7', '\u062d').replace('9', '\u0642')",
+        "good": "def to_arabic(s):\n    return ' '.join(LEX.get(t.lower(), t) if ARABIZI.fullmatch(t) else t for t in s.split())"
+      }
+    },
+    {
+      "id": "ascii-punctuation-on-arabic",
+      "severity": "low",
+      "files": "\\.(py|ipynb)$",
+      "when": "[\u0600-\u06FF]|[Aa]rabic|darja|[Aa]rabizi",
+      "match": "\\bstring\\.punctuation\\b",
+      "unless": "\u060C|\u061F|\\\\u060[cC]|\\\\u061[fF]",
+      "message": "string.punctuation is ASCII only: Arabic comma, semicolon and question mark stay glued to tokens.",
+      "fix": "Extend the set with U+060C, U+061B, U+061F, U+066A-066D (and guillemets), or strip characters whose Unicode category starts with P.",
+      "see": "MODULE.md#failure-catalog",
+      "examples": {
+        "path": "nlp/prep.py",
+        "bad": "# arabic tweets\ntable = str.maketrans('', '', string.punctuation)",
+        "good": "# arabic tweets\ntable = str.maketrans('', '', string.punctuation + '\u060C\u061B\u061F\u066A\u066B\u066C\u066D')"
+      }
+    },
+    {
+      "id": "langdetect-unseeded-on-arabic",
+      "severity": "low",
+      "files": "\\.(py|ipynb)$",
+      "when": "[\u0600-\u06FF]|[Aa]rabic|darja|[Aa]rabizi",
+      "match": "^\\s*(?:from langdetect import|import langdetect\\b)",
+      "unless": "DetectorFactory\\.seed",
+      "message": "langdetect is non-deterministic without a seed and mislabels short darja/Arabizi as unrelated languages, so labels change between runs.",
+      "fix": "Set DetectorFactory.seed = 0 at minimum; for darja, Arabizi and French mixes use token-level language ID trained on your data.",
+      "see": "dialects-arabizi-codeswitching.md",
+      "examples": {
+        "path": "nlp/lang.py",
+        "bad": "# route arabizi and french comments\nfrom langdetect import detect",
+        "good": "# route arabizi and french comments\nfrom langdetect import detect, DetectorFactory\nDetectorFactory.seed = 0"
+      }
+    }
+  ]
+}

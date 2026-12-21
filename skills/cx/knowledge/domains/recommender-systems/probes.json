@@ -1,0 +1,177 @@
+{
+  "domain": "recommender-systems",
+  "probes": [
+    {
+      "id": "interactions-random-split",
+      "severity": "medium",
+      "files": "\\.(py|ipynb)$",
+      "when": "user_?id|userId",
+      "match": "\\btrain_test_split\\(\\s*(?:ratings|interactions|events|clicks|purchases|plays|df_ratings|df_interactions|ratings_df|interactions_df|events_df)\\b",
+      "unless": "sort_values\\(\\s*\\[?\\s*['\"](?:ts|timestamp|event_time|created_at|date)|TimeSeriesSplit|cutoff|leave_one_out|leave_last|shuffle\\s*=\\s*False",
+      "message": "Interactions split at random: test events from the past and train events from the future leak co-occurrence, so offline Recall/NDCG is inflated.",
+      "fix": "Split by time (train < cutoff <= test) or hold out each user's last N events after a common cutoff; report popularity on the same split.",
+      "see": "evaluation-and-experiments.md",
+      "examples": {
+        "path": "recsys/split.py",
+        "bad": "ratings = pd.read_parquet('ratings.parquet')  # user_id, item_id, ts\ntrain, test = train_test_split(ratings, test_size=0.2, random_state=0)",
+        "good": "ratings = pd.read_parquet('ratings.parquet')  # user_id, item_id, ts\ncutoff = ratings.ts.quantile(0.9)\ntrain, test = ratings[ratings.ts < cutoff], ratings[ratings.ts >= cutoff]"
+      }
+    },
+    {
+      "id": "sampled-negatives-eval",
+      "severity": "medium",
+      "files": "\\.(py|ipynb|ya?ml)$",
+      "match": "mode\\s*:\\s*['\"]?(?:uni|pop)\\d{2,4}\\b|\\b(?:eval|test|valid)\\w*neg\\w*\\s*[=:]\\s*(?:49|50|99|100|999|1000)\\b",
+      "message": "Ranking metrics computed against a few sampled negatives: model order can flip and scores collapse toward AUC (Krichene and Rendle).",
+      "fix": "Rank each test user against the full catalogue (minus seen items if the product hides them); if impossible, use one large fixed item subset for all models and say so.",
+      "see": "evaluation-and-experiments.md",
+      "examples": {
+        "path": "configs/recbole.yaml",
+        "bad": "eval_args:\n  split: {'RS': [0.8, 0.1, 0.1]}\n  order: TO\n  mode: uni100\nmetrics: ['Recall', 'NDCG']",
+        "good": "eval_args:\n  split: {'RS': [0.8, 0.1, 0.1]}\n  order: TO\n  mode: full\nmetrics: ['Recall', 'NDCG']"
+      }
+    },
+    {
+      "id": "ctr-unsmoothed-ranking",
+      "severity": "medium",
+      "files": "\\.(py|ipynb|sql|m?[jt]s)$",
+      "when": "sort|order_by|ORDER BY|order by|nlargest|trending|rank|top_?k",
+      "flags": "i",
+      "match": "\\b(?:ctr|click_?rate|cvr|conversion_?rate)\\w*['\"\\]]{0,3}\\s*=\\s*[^\\n=]{0,40}?click\\w*['\"\\]]{0,3}\\s*/\\s*[^\\n]{0,40}?(?:impression|view|show)|click\\w*\\)?\\s*/\\s*[^\\n]{0,30}?impression\\w*[^\\n]{0,20}?\\bas\\s+(?:ctr|click_rate)\\b",
+      "unless": "prior|smooth|wilson|bayes|pseudo|(?:clicks?|impressions?)\\s*\\+\\s*(?:\\d|alpha|beta)",
+      "message": "Items ranked by raw CTR: an item with 1 click in 1 view outranks 900 in 1000, so trending lists fill with noise.",
+      "fix": "Smooth: (clicks + a) / (impressions + a + b) with a/(a+b) = global CTR and a+b around 20-100, or rank by a Wilson/Beta lower bound; require minimum impressions.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "jobs/trending.py",
+        "bad": "df['ctr'] = df['clicks'] / df['impressions']\ntop = df.sort_values('ctr', ascending=False).head(20)",
+        "good": "a, b = 2.0, 48.0\ndf['ctr'] = (df['clicks'] + a) / (df['impressions'] + a + b)\ntop = df.sort_values('ctr', ascending=False).head(20)"
+      }
+    },
+    {
+      "id": "cosine-claimed-ip-index-unnormalized",
+      "severity": "medium",
+      "files": "\\.(py|ipynb)$",
+      "when": "[Cc]osine",
+      "match": "\\bfaiss\\.(?:IndexFlatIP\\(|IndexHNSWFlat\\([^)\\n]{0,60}METRIC_INNER_PRODUCT)",
+      "unless": "normalize_L2|F\\.normalize|normalize_embeddings\\s*=\\s*True|linalg\\.norm|preprocessing\\.normalize|\\bnormalize\\(",
+      "message": "Cosine similarity intended but vectors go into an inner-product index unnormalised: long (often popular) vectors win regardless of direction.",
+      "fix": "Call faiss.normalize_L2 on item vectors before add() and on query vectors before search(), or train with normalised towers.",
+      "see": "retrieval-and-ranking.md",
+      "examples": {
+        "path": "serving/ann.py",
+        "bad": "# cosine similarity between item embeddings\nindex = faiss.IndexFlatIP(dim)\nindex.add(item_vecs)",
+        "good": "# cosine similarity between item embeddings\nfaiss.normalize_L2(item_vecs)\nindex = faiss.IndexFlatIP(dim)\nindex.add(item_vecs)"
+      }
+    },
+    {
+      "id": "inbatch-softmax-no-logq",
+      "severity": "medium",
+      "files": "\\.(py|ipynb)$",
+      "when": "cross_entropy|CrossEntropyLoss|log_softmax",
+      "match": "\\b(?:\\w*user\\w*|\\w*query\\w*)\\s*@\\s*(?:\\w*item\\w*|\\w*cand\\w*)\\.T\\b",
+      "unless": "log_?q|logQ|sampling_prob|item_freq|log_freq|item_prob|correction",
+      "message": "Two-tower trained with in-batch softmax and no logQ correction: popular items are over-sampled as negatives and pushed down, hurting head recall.",
+      "fix": "Subtract log(q_j), the estimated in-batch sampling probability of item j (streaming frequency), from each logit; add uniform negatives for the tail.",
+      "see": "retrieval-and-ranking.md",
+      "examples": {
+        "path": "train/two_tower.py",
+        "bad": "logits = user_emb @ item_emb.T / temp\nloss = F.cross_entropy(logits, torch.arange(len(user_emb)))",
+        "good": "logits = user_emb @ item_emb.T / temp - log_q.unsqueeze(0)\nloss = F.cross_entropy(logits, torch.arange(len(user_emb)))"
+      }
+    },
+    {
+      "id": "implicit-fit-items-by-users",
+      "severity": "medium",
+      "files": "\\.(py|ipynb)$",
+      "when": "from implicit|import implicit",
+      "match": "\\.fit\\(\\s*(?:\\w*item_users?\\w*|\\w*items?_by_users?\\w*|\\w+\\.T(?:\\.tocsr\\(\\))?)\\s*[,)]",
+      "message": "implicit 0.5+ expects a users x items matrix; passing items x users swaps the factors and recommendations become nonsense.",
+      "fix": "Build the CSR as users x items and call model.fit(user_items); recommend with user_items[userid].",
+      "see": "MODULE.md#failure-catalog",
+      "examples": {
+        "path": "recs/als.py",
+        "bad": "from implicit.als import AlternatingLeastSquares\nmodel = AlternatingLeastSquares(factors=64)\nmodel.fit(item_users)",
+        "good": "from implicit.als import AlternatingLeastSquares\nmodel = AlternatingLeastSquares(factors=64)\nmodel.fit(user_items)"
+      }
+    },
+    {
+      "id": "recommend-in-python-loop",
+      "severity": "low",
+      "files": "\\.(py|ipynb)$",
+      "when": "from implicit|import implicit",
+      "match": "for\\s+\\w+\\s+in\\s+[^\\n:]{1,80}:\\s*\\n\\s+[^\\n]{0,80}\\.recommend\\(\\s*\\w+\\s*,",
+      "message": "recommend() called once per user in a Python loop: orders of magnitude slower than one batched call for evaluation or nightly jobs.",
+      "fix": "Pass an array of user ids and their rows: ids, scores = model.recommend(user_ids, user_items[user_ids], N=k).",
+      "see": "MODULE.md#performance",
+      "examples": {
+        "path": "jobs/nightly_recs.py",
+        "bad": "import implicit\nfor uid in user_ids:\n    ids, scores = model.recommend(uid, user_items[uid], N=20)",
+        "good": "import implicit\nids, scores = model.recommend(user_ids, user_items[user_ids], N=20)"
+      }
+    },
+    {
+      "id": "experiment-split-by-session",
+      "severity": "medium",
+      "files": "\\.(py|m?[jt]sx?|go|rb|php)$",
+      "when": "variant|experiment|ab_?test|treatment",
+      "flags": "i",
+      "match": "(?:hash|md5|sha1|sha256|murmur\\w*|crc32|fnv\\w*)\\w*\\(\\s*[^)\\n]{0,40}session_?id[^)\\n]{0,40}\\)[^\\n]{0,40}%\\s*\\d+",
+      "message": "A/B arm assigned per session: the same user sees both recommenders, effects bleed across arms and per-user metrics are wrong.",
+      "fix": "Hash a stable user key (account id, else long-lived device id) with an experiment salt: hash(f'{exp}:{user_id}') % 100.",
+      "see": "evaluation-and-experiments.md",
+      "examples": {
+        "path": "src/experiments/assign.ts",
+        "bad": "const variant = murmurhash(req.sessionId + 'recs-v2') % 2 === 0 ? 'control' : 'treatment';",
+        "good": "const variant = murmurhash('recs-v2:' + user.id) % 2 === 0 ? 'control' : 'treatment';"
+      }
+    },
+    {
+      "id": "lightfm-unmaintained-dependency",
+      "severity": "low",
+      "files": "(^|/)(requirements[^/]*\\.txt|pyproject\\.toml|setup\\.cfg|environment\\.ya?ml|Pipfile)$",
+      "flags": "i",
+      "match": "^\\s*['\\\"]?-?\\s*(?:lightfm|merlin-models|transformers4rec)\\b(?!\\s*=\\s*\\[)",
+      "message": "Depends on LightFM (last release 2023-03) or NVIDIA Merlin models/Transformers4Rec (last 2024-01): no fixes or wheels for current Python and CUDA.",
+      "fix": "Port to implicit (ALS/BPR), EASE, RecTools or Cornac for CF, and a PyTorch two-tower/SASRec for hybrid or sequential needs; keep a pinned legacy image only for migration.",
+      "see": "MODULE.md#defaults",
+      "examples": {
+        "path": "requirements.txt",
+        "bad": "pandas==3.0.5\nlightfm==1.17\n",
+        "good": "pandas==3.0.5\nimplicit==0.7.3\n"
+      }
+    },
+    {
+      "id": "filter-after-top-k",
+      "severity": "medium",
+      "files": "\\.(py|ipynb)$",
+      "when": "recommend|recs|top_?k|candidates",
+      "match": "\\[\\s*\\w+\\s+for\\s+\\w+\\s+in\\s+\\w*(?:recs|recommendations|rec_ids|top_?k\\w*|ids|items)\\w*\\s+if\\s+[^\\]\\n]{0,80}(?:stock|available|availab|blocked|banned|allowed|region|seen|purchased|bought)",
+      "unless": "over_?fetch|N\\s*=\\s*\\w+\\s*\\*\\s*\\d|k\\s*\\*\\s*\\d|items_to_ignore|filter_items\\s*=|\\[\\s*:\\s*\\w+\\s*\\]",
+      "message": "Business filters applied after the top-K cut: out-of-stock or seen items are removed from a fixed-size list, so carousels ship with 2-3 items.",
+      "fix": "Pass filters to the retriever (implicit filter_items/items_to_ignore, ANN pre-filter) or over-fetch 3-5x K, filter, then cut to K; keep a popular fallback to fill.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "recs/serve.py",
+        "bad": "ids, scores = model.recommend(uid, X[uid], N=10)\nrecs = [i for i in ids if in_stock[i]]",
+        "good": "ids, scores = model.recommend(uid, X[uid], N=50)\nrecs = [i for i in ids if in_stock[i]][:10]"
+      }
+    },
+    {
+      "id": "sasrec-single-negative-bce",
+      "severity": "medium",
+      "files": "\\.(py|ipynb)$",
+      "when": "SASRec|sasrec|GRU4Rec|BERT4Rec|seq_?rec|next.item",
+      "match": "\\b(?:binary_cross_entropy_with_logits|BCEWithLogitsLoss)\\b[\\s\\S]{0,1500}?\\bneg\\w*_logits\\b|\\bneg\\w*_logits\\b[\\s\\S]{0,1500}?\\b(?:binary_cross_entropy_with_logits|BCEWithLogitsLoss)\\b",
+      "unless": "gbce|gBCE|num_neg\\w*\\s*=\\s*(?:[2-9]\\d+|\\d{3,})|n_neg\\w*\\s*=\\s*(?:[2-9]\\d+|\\d{3,})|^(?![ \\t]*#)[^\\n]{0,200}(?:\\bcross_entropy\\(\\s*\\w*logits\\w*\\s*,|CrossEntropyLoss\\()",
+      "message": "Sequential recommender trained with BCE on one sampled negative per positive: known overconfidence, so it underperforms and makes any new model look good.",
+      "fix": "Train with softmax cross-entropy over the full catalogue (or many sampled negatives + logQ), or gBCE with many negatives (gSASRec); compare against item-kNN on a temporal split.",
+      "see": "retrieval-and-ranking.md",
+      "examples": {
+        "path": "models/sasrec_train.py",
+        "bad": "class SASRec(nn.Module):\n    pass\npos_logits, neg_logits = model(seq, pos, neg)\nloss = bce(pos_logits, ones) + bce(neg_logits, zeros)  # bce = BCEWithLogitsLoss()",
+        "good": "class SASRec(nn.Module):\n    pass\nlogits = model.full_scores(seq)\nloss = F.cross_entropy(logits.view(-1, n_items), target.view(-1), ignore_index=0)"
+      }
+    }
+  ]
+}

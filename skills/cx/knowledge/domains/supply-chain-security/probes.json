@@ -1,0 +1,175 @@
+{
+  "domain": "supply-chain-security",
+  "probes": [
+    {
+      "id": "npm-install-in-ci",
+      "severity": "medium",
+      "files": "(^|/)\\.github/workflows/[^/]+\\.ya?ml$|(^|/)\\.gitlab-ci\\.yml$|(^|/)(Docker|Container)file[^/]*$|\\.dockerfile$|(^|/)\\.circleci/config\\.yml$|(^|/)azure-pipelines\\.ya?ml$|(^|/)bitbucket-pipelines\\.yml$",
+      "match": "\\bnpm\\s+(install|i)\\b(\\s+--?[a-z][\\w-]*(=\\S+)?)*\\s*($|&&|;|\\||\\\\|\"\\s*$)",
+      "message": "npm install in CI or a Dockerfile re-resolves versions and may rewrite the lockfile: builds pull releases nobody reviewed.",
+      "fix": "Use npm ci (fails when package-lock.json and package.json disagree); keep npm install for adding packages on a developer machine.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": ".github/workflows/ci.yml",
+        "bad": "      - run: npm install\n      - run: npm test\n",
+        "good": "      - run: npm ci\n      - run: npm install -g npm@11\n      - run: npm test\n"
+      }
+    },
+    {
+      "id": "docker-add-remote-without-checksum",
+      "severity": "medium",
+      "files": "(^|/)(Docker|Container)file[^/]*$|\\.dockerfile$",
+      "match": "^\\s*ADD\\s+(?![^\\n]{0,200}--checksum=)[^\\n]{0,200}https?://",
+      "message": "ADD downloads a remote file with no checksum: whoever controls the URL (or the path to it) changes what goes into your image.",
+      "fix": "Use ADD --checksum=sha256:<hash> <url> <dest> (BuildKit), or curl the file and verify it with sha256sum -c before use.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "Dockerfile",
+        "bad": "FROM debian:bookworm-slim\nADD https://example.com/tool-1.2.tar.gz /opt/\n",
+        "good": "FROM debian:bookworm-slim\nADD --checksum=sha256:24454f830cdb571e2c4ad15481119c43b3cafd48dd869a9b2945d1036d1dc68d https://example.com/tool-1.2.tar.gz /opt/\n"
+      }
+    },
+    {
+      "id": "renovate-automerge-without-age",
+      "severity": "medium",
+      "files": "(^|/)(renovate\\.json5?|\\.renovaterc(\\.json5?)?|\\.github/renovate\\.json5?)$",
+      "match": "\\\"?automerge\\\"?\\s*:\\s*true",
+      "unless": "minimumReleaseAge|stabilityDays",
+      "message": "Renovate auto-merges updates with no minimum release age: a malicious version published an hour ago can merge before anyone notices it.",
+      "fix": "Add \"minimumReleaseAge\": \"3 days\" (and internalChecksFilter: \"strict\") or limit automerge to devDependencies patches with an age gate.",
+      "see": "dependency-intake.md",
+      "examples": {
+        "path": "renovate.json",
+        "bad": "{ \"extends\": [\"config:recommended\"], \"packageRules\": [{ \"matchUpdateTypes\": [\"minor\", \"patch\"], \"automerge\": true }] }",
+        "good": "{ \"extends\": [\"config:best-practices\"], \"minimumReleaseAge\": \"3 days\", \"packageRules\": [{ \"matchUpdateTypes\": [\"patch\"], \"automerge\": true }] }"
+      }
+    },
+    {
+      "id": "pnpm-allow-all-builds",
+      "severity": "high",
+      "files": "(^|/)(pnpm-workspace\\.yaml|\\.npmrc|package\\.json)$",
+      "match": "dangerously-?[aA]llow-?[aA]ll-?[bB]uilds[\\\"']?\\s*[:=]\\s*true",
+      "message": "All dependency install scripts are allowed: any package in the tree, including tomorrow's compromised release, runs code on install.",
+      "fix": "Remove it; approve only reviewed packages in allowBuilds (pnpm approve-builds) and keep strictDepBuilds on.",
+      "see": "dependency-intake.md",
+      "examples": {
+        "path": "pnpm-workspace.yaml",
+        "bad": "packages:\n  - apps/*\ndangerouslyAllowAllBuilds: true\n",
+        "good": "packages:\n  - apps/*\nallowBuilds:\n  esbuild: true\n"
+      }
+    },
+    {
+      "id": "release-age-gate-disabled",
+      "severity": "medium",
+      "files": "(^|/)(pnpm-workspace\\.yaml|\\.npmrc|bunfig\\.toml|\\.yarnrc\\.yml|uv\\.toml|pyproject\\.toml)$",
+      "match": "^\\s*(minimumReleaseAge|minimum-release-age|min-release-age)\\s*[:=]\\s*0\\s*$|^\\s*npmMinimalAgeGate\\s*:\\s*['\"]?0[a-z]*['\"]?\\s*$|^\\s*exclude-newer\\s*=\\s*false\\s*$",
+      "message": "The package manager's release-age gate is turned off: brand-new versions (the window most malware lives in) install immediately.",
+      "fix": "Keep a gate: pnpm minimumReleaseAge: 1440 or more (minutes), npm min-release-age=3 (days); exclude your own scope with minimumReleaseAgeExclude.",
+      "see": "MODULE.md#defaults",
+      "examples": {
+        "path": "pnpm-workspace.yaml",
+        "bad": "packages:\n  - packages/*\nminimumReleaseAge: 0\n",
+        "good": "packages:\n  - packages/*\nminimumReleaseAge: 4320\nminimumReleaseAgeExclude:\n  - '@acme/*'\n"
+      }
+    },
+    {
+      "id": "pip-extra-index-url",
+      "severity": "high",
+      "files": "(^|/)(requirements[^/]*\\.(txt|in)|pip\\.conf|pip\\.ini|constraints[^/]*\\.txt)$|(^|/)(Docker|Container)file[^/]*$|(^|/)\\.github/workflows/[^/]+\\.ya?ml$|\\.sh$",
+      "match": "(^|[^\\w-])--extra-index-url\\b|^\\s*extra-index-url\\s*=",
+      "unless": "--index-strategy\\s+first-index",
+      "message": "extra-index-url lets pip take the highest version from any index: a public package with your internal name wins (dependency confusion).",
+      "fix": "Use one proxy index that serves public and private packages, or uv with an explicit index pinned per package in tool.uv.sources.",
+      "see": "dependency-intake.md",
+      "examples": {
+        "path": "requirements.txt",
+        "bad": "--extra-index-url https://pypi.acme.internal/simple\nacme-core==2.3.0\nrequests==2.32.3\n",
+        "good": "--index-url https://proxy.acme.internal/pypi/simple\nacme-core==2.3.0\nrequests==2.32.3\n"
+      }
+    },
+    {
+      "id": "plain-http-package-registry",
+      "severity": "high",
+      "files": "(^|/)(\\.npmrc|\\.yarnrc(\\.yml)?|pip\\.conf|pip\\.ini|requirements[^/]*\\.txt|pyproject\\.toml|uv\\.toml|nuget\\.config|settings\\.xml|build\\.gradle(\\.kts)?|pom\\.xml)$",
+      "match": "(registry|index-url|index_url|url|npmRegistryServer|value)\\s*[:=]\\s*[\"']?http://(?!localhost|127\\.0\\.0\\.1)[^\\s\"'<]{3,}|<(repository|pluginRepository|snapshotRepository|mirror)>[\\s\\S]{0,400}?<url>http://(?!localhost|127\\.)[^<]{3,}</url>|--(extra-)?index-url\\s+http://(?!localhost|127\\.)",
+      "message": "Packages are fetched over plain HTTP: anyone on the network path can swap the tarball, and lockfile integrity is the only thing left to save you.",
+      "fix": "Use https:// for every registry or index URL; for an internal mirror, put TLS in front of it rather than allowing HTTP.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": ".npmrc",
+        "bad": "@acme:registry=http://npm.acme.internal/\n",
+        "good": "@acme:registry=https://npm.acme.internal/\n"
+      }
+    },
+    {
+      "id": "go-checksum-db-disabled",
+      "severity": "high",
+      "files": "(^|/)(\\.github/workflows/[^/]+\\.ya?ml|\\.gitlab-ci\\.yml|Makefile|(Docker|Container)file[^/]*|\\.envrc|go\\.env)$|\\.sh$",
+      "match": "GOSUMDB\\s*[=:]\\s*[\\\"']?off\\b|GONOSUMDB\\s*[=:]\\s*[\\\"']?\\*|GOFLAGS\\s*[=:]\\s*[\\\"']?[^\\n\\\"']{0,80}-insecure|GOINSECURE\\s*[=:]\\s*[\\\"']?\\*",
+      "message": "Go checksum verification is turned off: modules are no longer checked against sum.golang.org, so a tampered or retagged module goes unnoticed.",
+      "fix": "Keep GOSUMDB on; list only your private module paths in GOPRIVATE (e.g. GOPRIVATE=github.com/acme/*) so public modules stay verified.",
+      "see": "dependency-intake.md",
+      "examples": {
+        "path": ".github/workflows/ci.yml",
+        "bad": "    env:\n      GOSUMDB: off\n",
+        "good": "    env:\n      GOPRIVATE: github.com/acme/*\n"
+      }
+    },
+    {
+      "id": "git-or-url-dependency-unpinned",
+      "severity": "medium",
+      "files": "(^|/)package\\.json$",
+      "match": "\\\"(dependencies|devDependencies|optionalDependencies)\\\"\\s*:\\s*\\{[^}]{0,1500}\\\"\\s*:\\s*\\\"(github:|gitlab:|bitbucket:|git\\+(https|ssh)://|git://|https?://)[^\\\"#]{3,200}\\\"",
+      "message": "Dependency installed from a Git branch or URL with no commit pin: every install can fetch different code, and registry integrity checks do not apply.",
+      "fix": "Publish it to a registry under your scope, or pin the exact commit (github:owner/repo#<40-char-sha>) and review changes to it like code.",
+      "see": "dependency-intake.md",
+      "examples": {
+        "path": "package.json",
+        "bad": "{ \"dependencies\": { \"left-pad\": \"^1.3.0\", \"acme-ui\": \"github:acme/ui\" } }",
+        "good": "{ \"dependencies\": { \"left-pad\": \"^1.3.0\", \"acme-ui\": \"github:acme/ui#3f1c2a9d4b5e6f708192a3b4c5d6e7f809a1b2c3\" } }"
+      }
+    },
+    {
+      "id": "cosign-verify-any-identity",
+      "severity": "high",
+      "files": "\\.(ya?ml|sh|json|mk)$|(^|/)Makefile$|(^|/)(Docker|Container)file[^/]*$",
+      "match": "certificate-identity-regexp[\\\"']?\\s*[=:]?\\s*[\\\"']?\\^?\\.[*+][\\\"']?(\\s|$|,)|--insecure-ignore-(tlog|sct)(\\s|=true|$)|identityRegExp[\\\"']?\\s*:\\s*[\\\"']\\^?\\.[*+]\\$?[\\\"']",
+      "message": "Signature check accepts any signer (identity regexp .*) or skips the transparency log: an attacker's validly signed image passes.",
+      "fix": "Verify an exact identity and issuer: --certificate-identity <repo workflow ref> --certificate-oidc-issuer https://token.actions.githubusercontent.com.",
+      "see": "sbom-provenance.md",
+      "examples": {
+        "path": "scripts/deploy.sh",
+        "bad": "cosign verify \"$IMAGE\" --certificate-identity-regexp '.*' --certificate-oidc-issuer https://token.actions.githubusercontent.com\n",
+        "good": "cosign verify \"$IMAGE\" --certificate-identity https://github.com/acme/api/.github/workflows/release.yml@refs/heads/main --certificate-oidc-issuer https://token.actions.githubusercontent.com\n"
+      }
+    },
+    {
+      "id": "renovate-vulnerability-alerts-disabled",
+      "severity": "medium",
+      "files": "(^|/)(renovate\\.json5?|\\.renovaterc(\\.json5?)?|\\.github/renovate\\.json5?)$",
+      "match": "\"?vulnerabilityAlerts\"?\\s*:\\s*\\{[^}]{0,300}\"?enabled\"?\\s*:\\s*false",
+      "message": "Renovate vulnerabilityAlerts disabled: known-vulnerable dependencies get no security PRs, and the cooldown exemption for fixes is lost.",
+      "fix": "Keep vulnerabilityAlerts enabled (label them, require review); silence unreachable findings with VEX or a documented ignore with expiry instead.",
+      "see": "dependency-intake.md",
+      "examples": {
+        "path": "renovate.json",
+        "bad": "{\n  \"extends\": [\"config:best-practices\"],\n  \"vulnerabilityAlerts\": { \"enabled\": false }\n}",
+        "good": "{\n  \"extends\": [\"config:best-practices\"],\n  \"vulnerabilityAlerts\": { \"labels\": [\"security\"] }\n}"
+      }
+    },
+    {
+      "id": "npm-git-or-remote-deps-reenabled",
+      "severity": "medium",
+      "files": "(^|/)\\.npmrc$",
+      "match": "^\\s*allow-(git|remote)\\s*=\\s*all\\s*$",
+      "message": "allow-git/allow-remote=all reopens Git and tarball-URL dependencies that npm 12 blocks by default: worms ship payloads through them.",
+      "fix": "Keep the npm 12 default (none) or 'root' for direct deps you pinned to a full commit; never allow them for transitive dependencies.",
+      "see": "dependency-intake.md",
+      "examples": {
+        "path": ".npmrc",
+        "bad": "allow-git=all\nmin-release-age=7",
+        "good": "allow-git=root\nmin-release-age=7"
+      }
+    }
+  ]
+}

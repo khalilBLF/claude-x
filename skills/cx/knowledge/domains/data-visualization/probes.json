@@ -1,0 +1,193 @@
+{
+  "domain": "data-visualization",
+  "probes": [
+    {
+      "id": "echarts-never-disposed",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|vue|svelte)$",
+      "match": "^(?![ \\t]*(?://|\\*|/\\*))[^\\n]{0,200}?\\becharts\\.init\\(",
+      "unless": "\\.dispose\\(|echarts\\.dispose\\(|getInstanceByDom",
+      "message": "ECharts instance is created but never disposed: each remount leaks a canvas, listeners and data, and dashboards left open grow until they stall.",
+      "fix": "Init once per element (reuse with getInstanceByDom), update with setOption, and call chart.dispose() in the unmount cleanup.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/components/SalesChart.tsx",
+        "bad": "useEffect(() => {\n  const chart = echarts.init(ref.current);\n  chart.setOption(option);\n}, [option]);",
+        "good": "useEffect(() => {\n  const chart = echarts.init(ref.current);\n  chart.setOption(option);\n  return () => chart.dispose();\n}, [option]);"
+      }
+    },
+    {
+      "id": "chartjs-never-destroyed",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx|vue|svelte)$",
+      "match": "new Chart\\(",
+      "unless": "\\.destroy\\(|react-chartjs-2|vue-chartjs",
+      "message": "Chart.js chart created in a component without destroy(): on re-mount Chart.js throws 'Canvas is already in use' and old charts keep listening.",
+      "fix": "Keep the instance in a ref, update chart.data then chart.update(), and call chart.destroy() in the cleanup (or use react-chartjs-2 / vue-chartjs).",
+      "see": "libraries-and-large-data.md",
+      "examples": {
+        "path": "src/components/Visits.vue",
+        "bad": "onMounted(() => {\n  new Chart(canvas.value, { type: 'line', data, options });\n});",
+        "good": "let chart;\nonMounted(() => { chart = new Chart(canvas.value, { type: 'line', data, options }); });\nonUnmounted(() => chart?.destroy());"
+      }
+    },
+    {
+      "id": "chart-tooltip-html-unescaped",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|vue|svelte)$",
+      "when": "echarts|tooltip",
+      "match": "formatter\\s*:\\s*(function\\s*)?\\(?[^)=]{0,60}\\)?\\s*(=>)?\\s*\\{?\\s*(return\\s*)?`[^`]{0,200}<[a-z][^`]{0,300}\\$\\{",
+      "unless": "encodeHTML|escapeHtml|escapeHTML|sanitize|DOMPurify",
+      "message": "Tooltip formatter builds HTML from data with template strings: a product or customer name containing markup runs as script in every viewer's browser.",
+      "fix": "Escape values (echarts.format.encodeHTML or your escapeHtml) before interpolating, or return plain text / build DOM nodes with textContent.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "src/charts/orders.ts",
+        "bad": "tooltip: { formatter: (p) => `<b>${p.name}</b><br/>${p.value} DZD` }",
+        "good": "tooltip: { formatter: (p) => `<b>${echarts.format.encodeHTML(p.name)}</b><br/>${fmt.format(p.value)}` }"
+      }
+    },
+    {
+      "id": "d3-html-from-data",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|svelte|vue)$",
+      "when": "d3",
+      "match": "\\.html\\(\\s*(\\(?\\s*\\w+\\s*(,\\s*\\w+)?\\s*\\)?\\s*=>|function\\s*\\()",
+      "unless": "escapeHtml|escapeHTML|sanitize|DOMPurify",
+      "message": "D3 selection.html() renders strings built from data: names or labels containing markup become HTML injection (XSS) in charts and tooltips.",
+      "fix": "Use .text(d => ...) for data, build nested elements with .append(), or sanitize with DOMPurify when HTML is truly required.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "src/charts/bars.js",
+        "bad": "const tooltip = d3.select('#tip');\ntooltip.html((d) => `<strong>${d.customer}</strong> ${d.total}`);",
+        "good": "const tooltip = d3.select('#tip');\ntooltip.text((d) => `${d.customer}: ${fmt.format(d.total)}`);"
+      }
+    },
+    {
+      "id": "csv-export-formula-injection",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?)$",
+      "when": "text/csv|\\.csv['\"`]",
+      "match": "\\.join\\(\\s*['\"][,;]['\"]\\s*\\)\\s*\\)\\s*\\.join\\(\\s*['\"]\\\\(r\\\\)?n['\"]",
+      "unless": "escapeFormulae|formula|\\[=\\+|csvSafe|sanitizeCell",
+      "message": "Chart/table data is exported as CSV without neutralizing cells starting with = + - @: opening the file in a spreadsheet can execute attacker formulas.",
+      "fix": "Quote every cell and prefix values starting with = + - @ (or tab/CR) with a single quote, or use papaparse unparse with escapeFormulae: true.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "src/export/csv.ts",
+        "bad": "const csv = rows.map((r) => r.map(String).join(',')).join('\\n');\nreturn new Blob([csv], { type: 'text/csv' });",
+        "good": "const cell = (v: unknown) => { let s = String(v ?? ''); if (/^[=+\\-@\\t\\r]/.test(s)) s = \"'\" + s; return '\"' + s.replace(/\"/g, '\"\"') + '\"'; };\nconst csv = rows.map((r) => r.map(cell).join(',')).join('\\n');\nreturn new Blob([csv], { type: 'text/csv' });"
+      }
+    },
+    {
+      "id": "canvas-ignores-device-pixel-ratio",
+      "severity": "low",
+      "files": "\\.(m?[jt]sx?|vue|svelte)$",
+      "when": "getContext\\(\\s*['\"]2d['\"]",
+      "match": "\\.width\\s*=\\s*[\\w.]*(clientWidth|offsetWidth|getBoundingClientRect\\(\\)\\.width)\\s*;",
+      "unless": "devicePixelRatio",
+      "message": "Canvas backing store is sized in CSS pixels: charts are blurry on phones and high-DPI screens, and thin lines become unreadable.",
+      "fix": "Set canvas.width = cssWidth * dpr (cap dpr at 2 for big canvases), keep CSS size unchanged, and ctx.scale(dpr, dpr) before drawing.",
+      "see": "libraries-and-large-data.md",
+      "examples": {
+        "path": "src/charts/spark.ts",
+        "bad": "const ctx = canvas.getContext('2d');\ncanvas.width = canvas.clientWidth;\ncanvas.height = canvas.clientHeight;",
+        "good": "const ctx = canvas.getContext('2d');\nconst dpr = Math.min(window.devicePixelRatio || 1, 2);\ncanvas.width = Math.round(canvas.clientWidth * dpr);\ncanvas.height = Math.round(canvas.clientHeight * dpr);\nctx.scale(dpr, dpr);"
+      }
+    },
+    {
+      "id": "echarts-full-bundle-import",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|vue|svelte)$",
+      "match": "^import\\s+(\\*\\s+as\\s+\\w+|\\w+|\\{[^}]{0,200}\\})\\s+from\\s+['\"]echarts['\"]",
+      "unless": "echarts/core|\\b(?:register(?:CoordinateSystem|Action|Processor|Layout|Visual|Map|Transform|Preprocessor)|extend(?:ComponentModel|ComponentView|SeriesModel|ChartView))\\b|from\\s+['\\\"]\\./core['\\\"]",
+      "message": "Importing the 'echarts' entry pulls every chart type and component into the client bundle (hundreds of KB gzip), slowing load and INP on phones.",
+      "fix": "Import from 'echarts/core' and register only what you use: echarts.use([LineChart, GridComponent, TooltipComponent, CanvasRenderer]).",
+      "see": "MODULE.md#performance",
+      "examples": {
+        "path": "src/charts/setup.ts",
+        "bad": "import * as echarts from 'echarts';\nexport const make = (el) => echarts.init(el);",
+        "good": "import * as echarts from 'echarts/core';\nimport { LineChart } from 'echarts/charts';\nimport { GridComponent } from 'echarts/components';\nimport { CanvasRenderer } from 'echarts/renderers';\necharts.use([LineChart, GridComponent, CanvasRenderer]);"
+      }
+    },
+    {
+      "id": "chart-svg-without-text-alternative",
+      "severity": "low",
+      "files": "(chart|graph|plot|sparkline|histogram|kpi)[\\w-]*\\.(jsx|tsx|vue|svelte)$",
+      "match": "<svg\\b(?![^>]{0,300}(role=|aria-))",
+      "unless": "aria-label|aria-labelledby|<title|aria-hidden|<figcaption",
+      "message": "Chart SVG has no text alternative: screen-reader users get nothing, and nobody can read exact values without hovering.",
+      "fix": "Add role=\"img\" with a <title> (takeaway) and <desc>, or wrap in <figure> with a <figcaption>, and provide the data as a table or CSV.",
+      "see": "accessible-and-rtl-charts.md",
+      "examples": {
+        "path": "src/components/RevenueChart.tsx",
+        "bad": "return (\n  <svg width={w} height={h}>\n    <path d={d} />\n  </svg>\n);",
+        "good": "return (\n  <svg width={w} height={h} role=\"img\" aria-labelledby=\"rev-t\">\n    <title id=\"rev-t\">Revenue up 12% since March</title>\n    <path d={d} />\n  </svg>\n);"
+      }
+    },
+    {
+      "id": "plotly-js-embedded-per-chart",
+      "severity": "medium",
+      "files": "\\.py$",
+      "when": "plotly",
+      "match": "\\b(fig\\w*|pio)\\.to_html\\(",
+      "unless": "include_plotlyjs\\s*=\\s*(False|['\"](cdn|directory|require)['\"])",
+      "message": "Plotly to_html() embeds the whole plotly.js bundle (megabytes) into every generated chart, so pages and emails with several charts become huge and slow.",
+      "fix": "Pass include_plotlyjs='cdn' (or False with one shared script tag) and full_html=False when embedding several figures in one page.",
+      "see": "libraries-and-large-data.md",
+      "examples": {
+        "path": "reports/build.py",
+        "bad": "import plotly.express as px\nhtml = fig.to_html(full_html=False)",
+        "good": "import plotly.express as px\nhtml = fig.to_html(full_html=False, include_plotlyjs='cdn')"
+      }
+    },
+    {
+      "id": "matplotlib-arabic-preshaped",
+      "severity": "medium",
+      "files": "\\.(py|ipynb)$",
+      "when": "matplotlib|pyplot",
+      "match": "\\barabic_reshaper\\.reshape\\(|\\bget_display\\(",
+      "unless": "LEFT-TO-RIGHT OVERRIDE|\\\\u202[dD]|matplotlib\\.__version__|parse_version|Version\\(\\s*(?:matplotlib|mpl)",
+      "message": "Arabic text pre-shaped with arabic_reshaper/python-bidi for matplotlib: 3.11+ shapes and reorders itself, so these labels now render backwards.",
+      "fix": "On matplotlib >= 3.11 pass the logical string with an Arabic-capable font (Noto Naskh/Amiri); keep reshaping only behind a version check, wrapped in LRO...PDF.",
+      "see": "accessible-and-rtl-charts.md",
+      "examples": {
+        "path": "reports/sales_chart.py",
+        "bad": "import matplotlib.pyplot as plt\nfrom bidi.algorithm import get_display\nimport arabic_reshaper\nax.set_title(get_display(arabic_reshaper.reshape('المبيعات الشهرية')))",
+        "good": "import matplotlib.pyplot as plt\nplt.rcParams['font.family'] = 'Noto Naskh Arabic'\nax.set_title('المبيعات الشهرية')"
+      }
+    },
+    {
+      "id": "matplotlib-figure-leak",
+      "severity": "medium",
+      "files": "\\.py$",
+      "when": "BytesIO|send_file|FileResponse|StreamingResponse|HttpResponse|@app\\.(?:get|post|route)|@router\\.|@\\w+\\.task\\b|@shared_task|base64\\.b64encode|^[ \\t]*for\\b[^\\n]{0,200}:[ \\t]*\\n[ \\t]+[^\\n#]{0,120}\\bplt\\.(?:figure|subplots)\\(|^[ \\t]*for\\b[^\\n]{0,200}:[ \\t]*\\n[ \\t]+[^\\n]{0,200}\\n[ \\t]+[^\\n#]{0,120}\\bplt\\.(?:figure|subplots)\\(",
+      "match": "^[ \\t]{4,}[^\\n#]{0,120}\\bplt\\.(?:figure|subplots|subplot_mosaic)\\(",
+      "unless": "plt\\.close\\(|pyplot\\.close\\(|\\.clf\\(\\)|matplotlib\\.figure\\s+import\\s+Figure|\\bFigure\\(",
+      "message": "pyplot figure created inside a function or loop and never closed: pyplot keeps every figure alive, so report jobs and web handlers grow until OOM.",
+      "fix": "plt.close(fig) after savefig (or use with plt.ioff() + close), or build figures with matplotlib.figure.Figure() which pyplot does not track.",
+      "see": "libraries-and-large-data.md",
+      "examples": {
+        "path": "app/charts.py",
+        "bad": "import io\nimport matplotlib.pyplot as plt\ndef render(rows):\n    buf = io.BytesIO()\n    fig, ax = plt.subplots()\n    ax.plot(rows)\n    fig.savefig(buf, format='png')\n    return buf",
+        "good": "import io\nimport matplotlib.pyplot as plt\ndef render(rows):\n    buf = io.BytesIO()\n    fig, ax = plt.subplots()\n    ax.plot(rows)\n    fig.savefig(buf, format='png')\n    plt.close(fig)\n    return buf"
+      }
+    },
+    {
+      "id": "altair-disable-max-rows",
+      "severity": "low",
+      "files": "\\.(py|ipynb)$",
+      "when": "altair",
+      "match": "data_transformers\\.disable_max_rows\\(|max_rows\\s*=\\s*None",
+      "unless": "vegafusion",
+      "message": "Altair max-rows check disabled: the whole raw table is embedded in the chart JSON, so pages and notebooks bloat and browsers stall on big data.",
+      "fix": "Aggregate in pandas/SQL first, or alt.data_transformers.enable('vegafusion') (transforms run in Python, 100k-row limit after transforms), or the 'json' transformer.",
+      "see": "libraries-and-large-data.md",
+      "examples": {
+        "path": "dash/traffic.py",
+        "bad": "import altair as alt\nalt.data_transformers.disable_max_rows()\nalt.Chart(df).mark_line().encode(x='ts', y='hits')",
+        "good": "import altair as alt\nalt.data_transformers.enable('vegafusion')\nalt.Chart(df).mark_line().encode(x='ts', y='hits')"
+      }
+    }
+  ]
+}

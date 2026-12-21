@@ -1,0 +1,166 @@
+{
+  "domain": "audio-dsp",
+  "probes": [
+    {
+      "id": "alloc-in-audio-callback",
+      "severity": "high",
+      "files": "\\.(cpp|cc|cxx|h|hpp|mm)$",
+      "match": "\\b(?:processBlock|processBlockImpl|process|renderNextBlock|getNextAudioBlock)\\s*\\((?=[^)]{0,200}(?:AudioBuffer|AudioSourceChannelInfo|ProcessContext))[^)]{0,200}\\)\\s*(?:const\\s*)?(?:override\\s*)?(?:noexcept\\s*)?\\{[ \\t]*(?://[^\\n]{0,120})?\\r?\\n(?:[^\\n]|\\n(?![ \\t]{0,4}\\})){0,1500}?(\\bnew\\s+[A-Za-z_][\\w:]{0,80}\\s*(?:<[^>\\n]{0,60}>)?\\s*[\\[({]|\\.push_back\\s*\\(|\\.emplace_back\\s*\\(|\\.resize\\s*\\(|\\bmalloc\\s*\\(|std::make_(unique|shared)\\b|\\bstd::vector<[^>\\n]{1,40}>\\s+\\w+\\s*[({;=])",
+      "message": "Heap allocation inside processBlock: malloc can block for milliseconds on the audio thread, causing clicks and dropouts under load.",
+      "fix": "Preallocate buffers in prepareToPlay for the max block size and channel count, and only reuse them in processBlock.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "Source/PluginProcessor.cpp",
+        "bad": "void Proc::processBlock (juce::AudioBuffer<float>& buf, juce::MidiBuffer&)\n{\n    std::vector<float> tmp (buf.getNumSamples());\n    process (tmp);\n}",
+        "good": "void Proc::processBlock (juce::AudioBuffer<float>& buf, juce::MidiBuffer&)\n{\n    juce::ScopedNoDenormals nd;\n    process (scratch.getWritePointer (0), buf.getNumSamples());\n}"
+      }
+    },
+    {
+      "id": "lock-in-audio-callback",
+      "severity": "high",
+      "files": "\\.(cpp|cc|cxx|h|hpp|mm)$",
+      "match": "\\b(?:processBlock|processBlockImpl|process|renderNextBlock|getNextAudioBlock)\\s*\\((?=[^)]{0,200}(?:AudioBuffer|AudioSourceChannelInfo|ProcessContext))[^)]{0,200}\\)\\s*(?:const\\s*)?(?:override\\s*)?(?:noexcept\\s*)?\\{[ \\t]*(?://[^\\n]{0,120})?\\r?\\n(?:[^\\n]|\\n(?![ \\t]{0,4}\\})){0,1500}?(std::(lock_guard|unique_lock|scoped_lock)\\b|\\bScopedLock\\b|\\.lock\\s*\\(\\s*\\)|\\.enter\\s*\\(\\s*\\)|pthread_mutex_lock)",
+      "message": "Mutex taken on the audio thread: if the UI thread holds it, the callback waits and the host drops out (priority inversion).",
+      "fix": "Use std::atomic for parameters, a lock-free SPSC FIFO for events, and an atomic pointer swap for big data built off the audio thread.",
+      "see": "realtime-plugins.md",
+      "examples": {
+        "path": "Source/PluginProcessor.cpp",
+        "bad": "void Proc::processBlock (juce::AudioBuffer<float>& buf, juce::MidiBuffer&)\n{\n    const juce::ScopedLock sl (lock);\n    ir.process (buf);\n}",
+        "good": "void Proc::processBlock (juce::AudioBuffer<float>& buf, juce::MidiBuffer&)\n{\n    auto* current = activeIr.load (std::memory_order_acquire);\n    current->process (buf);\n}"
+      }
+    },
+    {
+      "id": "io-in-audio-callback",
+      "severity": "medium",
+      "files": "\\.(cpp|cc|cxx|h|hpp|mm)$",
+      "match": "\\b(?:processBlock|processBlockImpl|process|renderNextBlock|getNextAudioBlock)\\s*\\((?=[^)]{0,200}(?:AudioBuffer|AudioSourceChannelInfo|ProcessContext))[^)]{0,200}\\)\\s*(?:const\\s*)?(?:override\\s*)?(?:noexcept\\s*)?\\{[ \\t]*(?://[^\\n]{0,120})?\\r?\\n(?:[^\\n]|\\n(?![ \\t]{0,4}\\})){0,1500}?(\\bDBG\\s*\\(|std::cout\\b|std::cerr\\b|\\bprintf\\s*\\(|writeToLog\\s*\\(|\\bfopen\\s*\\(|\\bstd::ofstream\\b)",
+      "message": "Logging or file I/O in processBlock: console and disk calls block and allocate, so debug builds glitch and release builds can too.",
+      "fix": "Push values to a lock-free FIFO or atomic and log them from a timer on the message thread.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "Source/PluginProcessor.cpp",
+        "bad": "void Proc::processBlock (juce::AudioBuffer<float>& buf, juce::MidiBuffer&)\n{\n    DBG (\"rms \" << buf.getRMSLevel (0, 0, buf.getNumSamples()));\n}",
+        "good": "void Proc::processBlock (juce::AudioBuffer<float>& buf, juce::MidiBuffer&)\n{\n    rms.store (buf.getRMSLevel (0, 0, buf.getNumSamples()));\n}"
+      }
+    },
+    {
+      "id": "block-size-from-getblocksize",
+      "severity": "medium",
+      "files": "\\.(cpp|cc|cxx|h|hpp|mm)$",
+      "match": "\\b(?:processBlock|processBlockImpl|process|renderNextBlock|getNextAudioBlock)\\s*\\((?=[^)]{0,200}(?:AudioBuffer|AudioSourceChannelInfo|ProcessContext))[^)]{0,200}\\)\\s*(?:const\\s*)?(?:override\\s*)?(?:noexcept\\s*)?\\{[ \\t]*(?://[^\\n]{0,120})?\\r?\\n(?:[^\\n]|\\n(?![ \\t]{0,4}\\})){0,1500}?\\bgetBlockSize\\s*\\(\\s*\\)",
+      "message": "processBlock uses getBlockSize(), the announced maximum: hosts send smaller and odd-sized blocks, so loops read or write past the real samples.",
+      "fix": "Loop to buffer.getNumSamples() in processBlock; use the maximum only in prepareToPlay to size buffers.",
+      "see": "MODULE.md#failure-catalog",
+      "examples": {
+        "path": "Source/PluginProcessor.cpp",
+        "bad": "void Proc::processBlock (juce::AudioBuffer<float>& buf, juce::MidiBuffer&)\n{\n    for (int i = 0; i < getBlockSize(); ++i) out[i] = in[i];\n}",
+        "good": "void Proc::processBlock (juce::AudioBuffer<float>& buf, juce::MidiBuffer&)\n{\n    const int n = buf.getNumSamples();\n    for (int i = 0; i < n; ++i) out[i] = in[i];\n}"
+      }
+    },
+    {
+      "id": "processblock-no-denormal-guard",
+      "severity": "low",
+      "files": "\\.(cpp|cc|cxx|mm)$",
+      "when": "juce|JUCE",
+      "match": "\\bvoid\\s+\\w+::processBlock\\s*\\(\\s*(juce::)?AudioBuffer<float>",
+      "unless": "ScopedNoDenormals|FTZ|_MM_SET_FLUSH_ZERO_MODE|_MM_SET_DENORMALS_ZERO_MODE|disableDenormalisedNumberSupport|DenormalGuard",
+      "message": "processBlock has no denormal guard: IIR, delay and reverb tails decaying toward zero turn into denormals and CPU spikes after audio stops.",
+      "fix": "Put juce::ScopedNoDenormals at the top of processBlock (or set FTZ/DAZ for the audio thread).",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "Source/PluginProcessor.cpp",
+        "bad": "void MyAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)\n{\n    reverb.process (buffer);\n}",
+        "good": "void MyAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)\n{\n    juce::ScopedNoDenormals noDenormals;\n    reverb.process (buffer);\n}"
+      }
+    },
+    {
+      "id": "worklet-fixed-128-frames",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s)$",
+      "when": "AudioWorkletProcessor|registerProcessor",
+      "match": "\\bnew\\s+Float(32|64)Array\\(\\s*128\\s*\\)|\\b\\w+\\s*<\\s*128\\s*;\\s*\\w+\\s*\\+\\+",
+      "message": "AudioWorklet code hardcodes 128 frames: the render quantum can be changed with renderSizeHint, so buffers overrun or leave samples unprocessed.",
+      "fix": "Size loops from the arrays process() receives (outputs[0][0].length) and allocate scratch for the largest size you accept in the constructor.",
+      "see": "web-audio-worklet.md",
+      "examples": {
+        "path": "src/audio/drive.worklet.js",
+        "bad": "class Drive extends AudioWorkletProcessor {\n  process(inputs, outputs) {\n    const y = outputs[0][0];\n    for (let i = 0; i < 128; i++) y[i] = Math.tanh(inputs[0][0][i]);\n    return true;\n  }\n}",
+        "good": "class Drive extends AudioWorkletProcessor {\n  process(inputs, outputs) {\n    const y = outputs[0][0];\n    for (let i = 0; i < y.length; i++) y[i] = Math.tanh(inputs[0][0][i]);\n    return true;\n  }\n}"
+      }
+    },
+    {
+      "id": "worklet-alloc-in-process",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s)$",
+      "when": "AudioWorkletProcessor",
+      "match": "^\\s*process\\s*\\([^)]*\\)\\s*\\{[^}]{0,500}?(\\bnew\\s+(Float32Array|Float64Array|Array|Map|Set)\\s*\\(|\\.(map|filter|slice|concat)\\s*\\(|\\[\\s*\\.\\.\\.)",
+      "unless": "postMessage",
+      "message": "AudioWorklet process() allocates every render quantum: garbage collection then pauses the audio thread and you hear crackles.",
+      "fix": "Preallocate typed arrays in the constructor and write into them; avoid map/slice/spread inside process().",
+      "see": "web-audio-worklet.md",
+      "examples": {
+        "path": "src/audio/gain.worklet.js",
+        "bad": "class G extends AudioWorkletProcessor {\n  process(inputs, outputs) {\n    const y = inputs[0][0].map((v) => v * 0.5);\n    outputs[0][0].set(y);\n    return true;\n  }\n}",
+        "good": "class G extends AudioWorkletProcessor {\n  process(inputs, outputs) {\n    const x = inputs[0][0], y = outputs[0][0];\n    for (let i = 0; i < y.length; i++) y[i] = x[i] * 0.5;\n    return true;\n  }\n}"
+      }
+    },
+    {
+      "id": "audioparam-value-jump-in-handler",
+      "severity": "low",
+      "files": "\\.(m?[jt]sx?|vue|svelte)$",
+      "match": "(\\boninput\\s*=|\\bonchange\\s*=|\\bonInput=\\{|\\bonChange=\\{|addEventListener\\(\\s*['\"](input|change|pointermove|mousemove)['\"])[^\\n]{0,160}\\n?[^\\n]{0,160}\\.(gain|frequency|detune|Q|pan|playbackRate)\\.value\\s*=",
+      "message": "AudioParam set with .value from a UI event: each step is an instant jump, which clicks on gain and crackles on filter cutoff.",
+      "fix": "Use param.setTargetAtTime(v, ctx.currentTime, 0.01) or a linear ramp, after cancelScheduledValues for continuous drags.",
+      "see": "web-audio-worklet.md",
+      "examples": {
+        "path": "src/ui/mixer.js",
+        "bad": "slider.addEventListener('input', (e) => {\n  gainNode.gain.value = Number(e.target.value);\n});",
+        "good": "slider.addEventListener('input', (e) => {\n  gainNode.gain.setTargetAtTime(Number(e.target.value), ctx.currentTime, 0.01);\n});"
+      }
+    },
+    {
+      "id": "chunked-filter-without-state",
+      "severity": "medium",
+      "files": "\\.py$",
+      "when": "sounddevice|pyaudio|callback|chunk|frames_per_buffer|blocksize",
+      "match": "\\b(lfilter|sosfilt)\\(\\s*(?![^)\\n]{0,200}\\bzi\\s*=)[^)\\n]{0,200}\\)",
+      "message": "Streaming audio filtered chunk by chunk without carrying filter state (zi): every chunk restarts from zero and clicks at the boundaries.",
+      "fix": "Initialise zi once (sosfilt_zi or zeros) and pass zi=zi, keeping the returned state for the next chunk.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "audio/stream.py",
+        "bad": "def callback(indata, outdata, frames, time, status):\n    outdata[:, 0] = sosfilt(sos, indata[:, 0])",
+        "good": "def callback(indata, outdata, frames, time, status):\n    global zi\n    outdata[:, 0], zi = sosfilt(sos, indata[:, 0], zi=zi)"
+      }
+    },
+    {
+      "id": "high-order-iir-ba-form",
+      "severity": "medium",
+      "files": "\\.py$",
+      "match": "\\b(butter|cheby1|cheby2|ellip|bessel)\\(\\s*(N\\s*=\\s*)?([4-9]|[1-9]\\d)\\s*,(?![^)\\n]{0,160}output\\s*=\\s*['\"](sos|zpk)['\"])[^)\\n]{0,160}\\)",
+      "message": "IIR filter of order 4+ designed in transfer-function (b, a) form: coefficient rounding makes it unstable or wildly wrong, especially at low cutoffs.",
+      "fix": "Design with output='sos' and filter with sosfilt / sosfiltfilt.",
+      "see": "filters-fft-synthesis.md",
+      "examples": {
+        "path": "dsp/highpass.py",
+        "bad": "b, a = signal.butter(8, 30, btype='highpass', fs=48000)\ny = signal.lfilter(b, a, x)",
+        "good": "sos = signal.butter(8, 30, btype='highpass', fs=48000, output='sos')\ny = signal.sosfilt(sos, x)"
+      }
+    },
+    {
+      "id": "rust-alloc-in-audio-callback",
+      "severity": "high",
+      "files": "\\.rs$",
+      "when": "nih_plug|cpal",
+      "match": "(?:\\bfn\\s+process\\s*\\(\\s*&mut\\s+self[^)]{0,300}\\)\\s*->\\s*ProcessStatus\\s*\\{|build_output_stream\\s*(?:::<[^>\\n]{1,20}>)?\\s*\\([^;]{0,300}?move\\s*\\|[^|\\n]{0,120}\\|\\s*\\{)[ \\t]*\\r?\\n(?:[^\\n]|\\n(?![ \\t]{0,8}\\}\\s*(?:,|\\)|$))){0,1500}?(?:\\bVec::(?:new|with_capacity)\\s*\\(|\\bvec!\\s*\\[|\\.to_vec\\s*\\(\\s*\\)|\\bBox::new\\s*\\(|\\bString::from\\s*\\(|\\bformat!\\s*\\(|\\bprintln!\\s*\\(|\\beprintln!\\s*\\(|\\.collect::<\\s*Vec|\\.lock\\s*\\(\\s*\\))",
+      "message": "Allocation, printing or a mutex lock inside the Rust audio callback (nih-plug process / cpal stream): the allocator or lock can block and cause xruns.",
+      "fix": "Preallocate in initialize()/before building the stream; use atomics or rtrb/ringbuf SPSC queues; log via a lock-free queue drained off the audio thread.",
+      "see": "realtime-plugins.md",
+      "examples": {
+        "path": "src/lib.rs",
+        "bad": "use nih_plug::prelude::*;\nimpl Plugin for Gain {\n    fn process(&mut self, buffer: &mut Buffer, _aux: &mut AuxiliaryBuffers, _ctx: &mut impl ProcessContext<Self>) -> ProcessStatus {\n        let tmp: Vec<f32> = vec![0.0; buffer.samples()];\n        ProcessStatus::Normal\n    }\n}",
+        "good": "use nih_plug::prelude::*;\nimpl Plugin for Gain {\n    fn process(&mut self, buffer: &mut Buffer, _aux: &mut AuxiliaryBuffers, _ctx: &mut impl ProcessContext<Self>) -> ProcessStatus {\n        let tmp = &mut self.scratch[..buffer.samples()];\n        ProcessStatus::Normal\n    }\n}"
+      }
+    }
+  ]
+}

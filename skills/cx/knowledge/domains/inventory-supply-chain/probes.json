@@ -1,0 +1,194 @@
+{
+  "domain": "inventory-supply-chain",
+  "probes": [
+    {
+      "id": "stock-quantity-float-column",
+      "severity": "medium",
+      "files": "\\.(sql|prisma)$|models?\\.py$|schema\\.(m?[jt]s)$|entit(y|ies)\\.(m?[jt]s)$",
+      "flags": "i",
+      "match": "\\b\\w*(quantity|qty|on_hand|onhand|stock|reserved|available)\\w*\\s*[\"']?\\s+(float[48]?|double( precision)?|real|Float)\\b|\\b\\w*(quantity|qty|on_hand|stock|reserved)\\w*\\s*=\\s*models\\.FloatField|\\b\\w*(quantity|qty|onHand|stock)\\w*\\s*:\\s*(real|doublePrecision)\\(",
+      "message": "Stock quantities stored as floating point: pack conversions and sums drift (0.30000000000000004 boxes), counts never reconcile.",
+      "fix": "Store integer quantities in the product's base unit (piece, gram, ml) and convert units of measure through an integer factor table at the edges.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "prisma/schema.prisma",
+        "bad": "model StockLevel {\n  skuId Int\n  onHand Float\n}",
+        "good": "model StockLevel {\n  skuId Int\n  onHand BigInt // base units\n}"
+      }
+    },
+    {
+      "id": "absolute-stock-from-sync",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|py|dart|kt|swift)$",
+      "when": "sync|offline|outbox|pull|push|webhook|marketplace",
+      "match": "\\.(?:stock|stock_?[qQ]ty|on_?[hH]and|qty_?on_?hand|inventory|inventory_?[qQ]uantity|available_?[qQ]uantity|quantity_?[aA]vailable|available)\\s*=\\s*(?:remote|incoming|server|payload|body|data|item|device|req\\.body|request\\.data|event|row|record|listing)[\\w.]{0,40}\\.(?:stock|stock_?[qQ]ty|on_?[hH]and|qty_?on_?hand|inventory|inventory_?[qQ]uantity|available_?[qQ]uantity|quantity_?[aA]vailable|available)\\b(?!\\s*[-+*/])|['\"](?:stock|stock_qty|on_hand|qty_on_hand|inventory_quantity|available)['\"]\\s*:\\s*(?:remote|incoming|payload|body|data|item|device|row|record)\\w*\\.(?:stock|stock_qty|on_hand|onHand|qty_on_hand|inventory_quantity|available)\\b|\\b(?:on_?hand|onHand|stock_qty)\\s*=\\s*(?:remote|incoming|payload|body|device)\\w*\\[\\s*['\"](?:stock|on_hand|onHand|qty|quantity)['\"]\\s*\\]",
+      "message": "Synced stock overwrites the local or server quantity (last writer wins): concurrent sales on other devices or channels are silently erased.",
+      "fix": "Sync operations (sale, receive, adjust, count events) with client ids and apply them as moves; derive levels from moves instead of copying absolute numbers.",
+      "see": "barcodes-gs1-offline-sync.md",
+      "examples": {
+        "path": "src/sync/pull.ts",
+        "bad": "for (const item of payload.items) {\n  local.stock = item.stock;\n}",
+        "good": "for (const op of payload.ops) {\n  await applyMove(op.clientId, op.skuId, op.qty, op.from, op.to);\n}"
+      },
+      "flags": "i"
+    },
+    {
+      "id": "barcode-stored-as-number",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|py|sql|prisma|dart|kt)$",
+      "flags": "i",
+      "match": "\\b(parseInt|parseFloat|Number|BigInt|int|float)\\(\\s*[\\w.\\[\\]'\"]{0,30}(barcode|gtin|ean|upc|sscc)\\w*['\"\\]]{0,2}\\s*[,)]|\\b\\w*(barcode|gtin|ean13|ean|upc|sscc)\\w*\\s*[\"']?\\s+(int|integer|bigint|numeric|decimal|Int|BigInt)\\b",
+      "message": "Barcode handled as a number: leading zeros vanish (UPC/GTIN-14 0012...), lookups miss and check digits fail.",
+      "fix": "Keep barcodes as text, normalize to canonical GTIN-14 with padStart(14, '0'), validate the check digit, and index the text column.",
+      "see": "barcodes-gs1-offline-sync.md",
+      "examples": {
+        "path": "src/pos/scan.ts",
+        "bad": "const code = parseInt(scan.barcode, 10);\nconst sku = await findByGtin(code);",
+        "good": "const code = scan.barcode.trim().padStart(14, '0');\nif (!gtinValid(code)) throw new Error('bad check digit');\nconst sku = await findByGtin(code);"
+      }
+    },
+    {
+      "id": "lot-pick-ignores-expiry",
+      "severity": "high",
+      "files": "\\.(m?[jt]s|py|sql|rb|php)$",
+      "flags": "i",
+      "when": "expir|best_before|bestBefore|peremption|dlc|shelf_life",
+      "match": "FROM\\s+\\w*(lots|batches|lot_stock|stock_lots)\\b[\\s\\S]{0,300}?ORDER\\s+BY\\s+[\\w.]*(received|created|receipt|arrival|inserted)\\w*|order_by\\(\\s*['\"]-?(received|created)\\w*['\"]\\s*\\)|orderBy\\s*:\\s*\\{\\s*(receivedAt|createdAt)\\s*:",
+      "unless": "ORDER\\s+BY\\s+[\\w.]*expir|order_by\\(\\s*['\"]expir|orderBy\\s*:\\s*\\{\\s*expir|expiryDate\\s*:\\s*['\"]asc",
+      "message": "Lots are allocated by arrival (FIFO) although they have expiry dates: older-arrived but later-expiring lots ship first and short-dated stock expires.",
+      "fix": "Allocate FEFO: ORDER BY expiry_date, received_at, exclude expired lots and lots below the channel's minimum remaining shelf life in the same query.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "src/picking/allocate.sql",
+        "bad": "-- lots have expiry_date\nSELECT id, qty FROM lots WHERE sku_id = $1 AND qty > 0 ORDER BY received_at;",
+        "good": "-- lots have expiry_date\nSELECT id, qty FROM lots WHERE sku_id = $1 AND qty > 0 AND expiry_date >= current_date + $2 ORDER BY expiry_date, received_at;"
+      }
+    },
+    {
+      "id": "gs1-expiry-day-zero",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|py)$",
+      "when": "gs1|gtin|\\(17\\)|['\"]17['\"]|datamatrix|expir",
+      "match": "new Date\\(\\s*(Date\\.UTC\\(\\s*)?2000\\s*\\+[^\\n]{1,80}?-\\s*1\\s*,[^\\n]{1,60}\\)|\\bdate\\(\\s*2000\\s*\\+[^\\n]{1,80}?,\\s*int\\(",
+      "unless": "===?\\s*0\\b|==\\s*['\"]00['\"]|===\\s*['\"]00['\"]|monthrange|endOfMonth|lastDayOfMonth|last_day",
+      "message": "GS1 YYMMDD parsed without the day-00 rule: '00' (last day of month) becomes the previous month's end in JS or a ValueError in Python.",
+      "fix": "If DD is 00, use the last day of that month (JS: new Date(Date.UTC(y, m, 0)); Python: calendar.monthrange); reject 00 in regulated healthcare flows.",
+      "see": "barcodes-gs1-offline-sync.md",
+      "examples": {
+        "path": "src/scan/gs1.ts",
+        "bad": "// AI (17) expiry\nconst exp = new Date(2000 + +s.slice(0, 2), +s.slice(2, 4) - 1, +s.slice(4, 6));",
+        "good": "// AI (17) expiry\nconst y = 2000 + +s.slice(0, 2), m = +s.slice(2, 4), d = +s.slice(4, 6);\nconst exp = d === 0 ? new Date(Date.UTC(y, m, 0)) : new Date(Date.UTC(y, m - 1, d));"
+      },
+      "flags": "i"
+    },
+    {
+      "id": "gs1-parsed-by-parentheses",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|py|dart|kt|swift)$",
+      "flags": "i",
+      "when": "gs1|gtin|datamatrix|barcode|scan",
+      "match": "\\.split\\(\\s*(['\"]\\(['\"]|/\\\\\\(/)|re\\.(findall|split)\\(\\s*r?['\"]\\\\\\(\\s*\\(\\\\d|\\.match(All)?\\(\\s*/\\\\\\(\\(\\\\d",
+      "unless": "\\\\x1d|\\\\u001d|\\\\x1D|fromCharCode\\(29\\)|chr\\(29\\)|\\\\]d2|\\\\]C1|biip|GS_SEP|FNC1",
+      "message": "GS1 data parsed by splitting on '(' : scanners send AIs without parentheses and FNC1 as ASCII 29, so lot, expiry and serial come out wrong.",
+      "fix": "Parse by AI table: fixed-length AIs by length, variable ones up to the GS (\\x1d) separator; strip symbology ids (]C1, ]d2); or use a maintained GS1 parser.",
+      "see": "barcodes-gs1-offline-sync.md",
+      "examples": {
+        "path": "src/scan/parseLabel.ts",
+        "bad": "// gs1 label\nconst parts = raw.split('(').filter(Boolean);",
+        "good": "// gs1 label\nconst GS = '\\x1d';\nconst fields = parseGs1(raw); // AI table, splits variable fields on GS"
+      }
+    },
+    {
+      "id": "cost-overwritten-by-last-purchase",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s|py|rb|php)$",
+      "flags": "i",
+      "when": "receiv|receipt|purchase|goods_in|reception",
+      "match": "\\.(cost|unit_cost|unitCost|cost_price|costPrice|average_cost|avgCost)\\s*=\\s*[\\w.]*(line|po|purchase|receipt|item)\\w*\\.(unit_?price|unitPrice|price|cost|unit_cost|unitCost)\\b",
+      "unless": "average|weighted|landed|fifo|layer|avg_new|avgNew|\\(\\s*\\w*on_?hand",
+      "message": "Receiving overwrites product cost with the last purchase price: stock already on hand is revalued, margins and stock value jump.",
+      "fix": "Update moving-average cost on receipt: (onHand*avg + qtyIn*landedUnit)/(onHand+qtyIn), including freight and duties, or post FIFO cost layers.",
+      "see": "stock-ledger-model.md",
+      "examples": {
+        "path": "src/purchasing/receive.ts",
+        "bad": "// receive PO line\nproduct.cost = line.unitPrice;\nawait product.save();",
+        "good": "// receive PO line\nproduct.avgCost = (product.onHand * product.avgCost + line.qty * landedUnit) / (product.onHand + line.qty); // weighted average\nawait product.save();"
+      }
+    },
+    {
+      "id": "reorder-point-without-safety-stock",
+      "severity": "low",
+      "files": "\\.(m?[jt]s|py|sql)$",
+      "flags": "i",
+      "match": "\\b(reorder_?point|reorderPoint|rop)\\w*\\s*=\\s*[\\w.()]*(avg|average|mean|daily|demand)\\w*[\\w.()]*\\s*\\*\\s*[\\w.()]*lead\\w*[\\w.()]*\\s*;?\\s*$",
+      "unless": "safety|\\bss\\b|z_?score|service_level|serviceLevel",
+      "message": "Reorder point = average demand x lead time with no safety stock: about half of replenishment cycles stock out.",
+      "fix": "ROP = d*L + z*sqrt(L*sd_d^2 + d^2*sd_L^2), with z from the target service level per ABC class and measured lead-time variance.",
+      "see": "replenishment-math.md",
+      "examples": {
+        "path": "jobs/replenish.py",
+        "bad": "reorder_point = avg_daily_demand * lead_time_days",
+        "good": "safety = z * sqrt(lead_time_days * sd_demand**2 + avg_daily_demand**2 * sd_lead**2)\nreorder_point = avg_daily_demand * lead_time_days + safety"
+      }
+    },
+    {
+      "id": "stock-moves-mutated",
+      "severity": "high",
+      "files": "\\.(m?[jt]s|py|rb|php|go|sql)$",
+      "flags": "i",
+      "match": "\\b(UPDATE|DELETE\\s+FROM)\\s+[\"`]?(stock_moves|stock_movements|inventory_movements|inventory_transactions|stock_ledger|stock_transactions)[\"`]?\\s+(SET|WHERE)\\b",
+      "message": "The stock movement ledger is edited or deleted: shrinkage and errors become untraceable, and recalls cannot find who received a lot.",
+      "fix": "Keep moves append-only; correct with an opposite move (reason 'correction', referencing the original) and rebuild level caches from moves.",
+      "see": "stock-ledger-model.md",
+      "examples": {
+        "path": "src/inventory/fix_move.py",
+        "bad": "cur.execute(\"UPDATE stock_moves SET qty = %s WHERE id = %s\", (qty, move_id))",
+        "good": "move_stock(client_id=f'correction:{move_id}', sku=m.sku, qty=m.qty, from_loc=m.to_loc, to_loc=m.from_loc, reason='correction')"
+      }
+    },
+    {
+      "id": "count-overwrites-on-hand",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s|py|rb|php|sql)$",
+      "flags": "i",
+      "match": "SET\\s+(on_hand|onhand|quantity|qty|stock)\\s*=\\s*[$:%@]?\\{?\\s*\\w*count\\w*|\\.(on_?hand|onHand|quantity|qty|stock)\\s*=\\s*[\\w.]*count(ed)?(_?qty|Qty|_?quantity|Quantity)?\\b",
+      "unless": "adjustment|INSERT\\s+INTO\\s+\\w*moves|move_stock|applyMove|snapshot",
+      "message": "A stock count overwrites on-hand directly: sales and receipts during the count are lost and the difference is never recorded as shrinkage.",
+      "fix": "Treat counts as events: compute expected quantity at the count snapshot and post an adjustment move for counted minus expected.",
+      "see": "stock-ledger-model.md",
+      "examples": {
+        "path": "src/counts/apply.ts",
+        "bad": "level.onHand = line.countedQty;\nawait level.save();",
+        "good": "await applyMove(`count:${line.id}`, line.skuId, line.countedQty - line.expectedQty, 'adjustment'); // vs snapshot"
+      }
+    },
+    {
+      "id": "negative-stock-clamped-to-zero",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|py|rb|php|dart|kt|swift)$",
+      "match": "\\b\\w[\\w.]{0,60}\\.(?:stock|on_?[hH]and|qty_?on_?hand|inventory|available)\\w*\\s*=\\s*(?:Math\\.)?max\\(\\s*0\\s*,\\s*[\\w.\\[\\]'\"]{0,40}(?:stock|on_?[hH]and|qty|quantity|inventory|available)\\w*['\"\\]]?\\s*-|\\b\\w[\\w.]{0,60}\\.(?:stock|on_?[hH]and|inventory|available)\\w*\\s*=\\s*(?:Math\\.)?max\\(\\s*[\\w.\\[\\]'\"]{0,40}(?:stock|on_?[hH]and|qty|quantity|inventory|available)\\w*['\"\\]]?\\s*-\\s*[\\w.]{1,40}\\s*,\\s*0\\s*\\)",
+      "message": "Stock clamped to zero after a decrement: the oversell disappears from the books, the count is wrong and nobody reconciles the missing units.",
+      "fix": "Record the move as is (stock may go negative), open a reconciliation task, and stop selling via available = on_hand - reserved at allocation time.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/pos/sync.ts",
+        "bad": "level.onHand = Math.max(0, level.onHand - sale.qty);",
+        "good": "await applyMove({ sku: sale.sku, qty: sale.qty, from: shop, to: CUSTOMER, clientId: sale.clientId });\nif (level.onHand - sale.qty < 0) await openReconciliation(sale);"
+      }
+    },
+    {
+      "id": "serial-number-not-unique",
+      "severity": "medium",
+      "files": "\\.(sql|prisma)$",
+      "match": "CREATE TABLE\\s+(?:IF NOT EXISTS\\s+)?[\"\\w.]{0,40}?(?:serial_numbers|serials|stock_serials|item_serials)\\b[\"]?\\s*\\((?:(?!UNIQUE|unique|PRIMARY KEY\\s*\\(\\s*\\w*serial)[^;]){0,2000};|model\\s+(?:SerialNumber|Serial|StockSerial)\\s*\\{(?:(?!@unique|@@unique|@id)[^}]){0,1200}\\}",
+      "message": "Serial table without a uniqueness constraint: the same serial can be received twice, so recalls, warranty and theft checks hit the wrong unit.",
+      "fix": "Add UNIQUE (sku_id, serial) (or GTIN + AI 21 serial), and make receive/sell moves reference the serial row so a serial is in exactly one location.",
+      "see": "stock-ledger-model.md",
+      "examples": {
+        "path": "db/migrations/004_serials.sql",
+        "bad": "CREATE TABLE serial_numbers (\n  id bigserial,\n  sku_id bigint NOT NULL,\n  serial text NOT NULL,\n  loc_id bigint\n);",
+        "good": "CREATE TABLE serial_numbers (\n  id bigserial,\n  sku_id bigint NOT NULL,\n  serial text NOT NULL,\n  loc_id bigint,\n  UNIQUE (sku_id, serial)\n);"
+      }
+    }
+  ]
+}

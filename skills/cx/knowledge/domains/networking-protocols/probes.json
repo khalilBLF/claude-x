@@ -1,0 +1,181 @@
+{
+  "domain": "networking-protocols",
+  "probes": [
+    {
+      "id": "py-recv-parsed-as-message",
+      "severity": "medium",
+      "files": "\\.py$",
+      "match": "(json\\.loads|pickle\\.loads|msgpack\\.unpackb|\\.ParseFromString)\\(\\s*[\\w.]+\\.recv\\(|struct\\.unpack\\(\\s*[^,\\n]{1,40},\\s*[\\w.]+\\.recv\\(",
+      "message": "A single recv() result is parsed as a whole message: TCP is a byte stream, so large or busy messages arrive split or glued and parsing fails at random.",
+      "fix": "Frame the stream: read a length prefix, then loop (or asyncio readexactly) until exactly that many bytes arrived; cap the length first.",
+      "see": "sockets-tcp-udp.md",
+      "examples": {
+        "path": "client/proto.py",
+        "bad": "msg = json.loads(sock.recv(4096))",
+        "good": "n = int.from_bytes(recv_exact(sock, 4), \"big\")\nmsg = json.loads(recv_exact(sock, n))"
+      }
+    },
+    {
+      "id": "py-socket-send-unchecked",
+      "severity": "medium",
+      "files": "\\.py$",
+      "when": "^\\s*import socket|^\\s*from socket import|socket\\.socket\\(",
+      "unless": "multiprocessing|\\bPipe\\(|SOCK_DGRAM|\\bdatagrams?\\b",
+      "match": "^\\s*(self\\.)?(?!\\w*pair)\\w*(sock|conn)\\w*\\.send\\(",
+      "message": "socket.send() may write only part of the buffer and its return value is ignored here, so bytes are silently lost under load.",
+      "fix": "Use sock.sendall(data) (or loop on the returned count); with non-blocking sockets keep the unsent tail and wait for writability.",
+      "see": "sockets-tcp-udp.md",
+      "examples": {
+        "path": "net/sender.py",
+        "bad": "import socket\ns = socket.create_connection((h, p), timeout=5)\ndef push(sock, data):\n    sock.send(data)",
+        "good": "import socket\ns = socket.create_connection((h, p), timeout=5)\ndef push(sock, data):\n    sock.sendall(data)"
+      }
+    },
+    {
+      "id": "py-raw-socket-no-timeout",
+      "severity": "medium",
+      "files": "\\.py$",
+      "match": "\\bsocket\\.socket\\(",
+      "unless": "settimeout\\(|setdefaulttimeout\\(|setblocking\\(\\s*(False|0)\\s*\\)|\\basyncio\\b|\\bselectors\\b|\\bselect\\.|\\.bind\\(|SO_RCVTIMEO",
+      "message": "Client socket created without a timeout: Python sockets block forever, so one dead peer hangs this thread or worker indefinitely.",
+      "fix": "Use socket.create_connection((host, port), timeout=5) or call s.settimeout(...) before connect/recv; add an app heartbeat for long-lived links.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "tools/probe_client.py",
+        "bad": "s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)\ns.connect((host, port))\ndata = s.recv(4)",
+        "good": "s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)\ns.settimeout(10)\ns.connect((host, port))\ndata = s.recv(4)"
+      }
+    },
+    {
+      "id": "py-create-connection-no-timeout",
+      "severity": "medium",
+      "files": "\\.py$",
+      "match": "\\bsocket\\.create_connection\\(\\s*\\([^()\\n]{1,120}\\)\\s*\\)",
+      "unless": "setdefaulttimeout\\(|settimeout\\(",
+      "message": "create_connection() without timeout uses the global default (none): connect and every later recv can block forever.",
+      "fix": "Pass timeout=, e.g. socket.create_connection((host, port), timeout=5), and set a per-read timeout that fits the protocol.",
+      "see": "sockets-tcp-udp.md",
+      "examples": {
+        "path": "app/rpc.py",
+        "bad": "conn = socket.create_connection((host, 7000))",
+        "good": "conn = socket.create_connection((host, 7000), timeout=5)"
+      }
+    },
+    {
+      "id": "go-net-dial-no-deadline",
+      "severity": "medium",
+      "files": "\\.go$",
+      "match": "\\bnet\\.Dial\\(\\s*\"(tcp[46]?|udp[46]?|unix)\"",
+      "unless": "SetDeadline\\(|SetReadDeadline\\(|SetWriteDeadline\\(",
+      "message": "net.Dial has no connect timeout and the connection has no deadlines: a silent peer or dropped SYN blocks this goroutine for minutes or forever.",
+      "fix": "Use net.Dialer{Timeout: 5 * time.Second}.DialContext(ctx, ...) and set SetReadDeadline/SetWriteDeadline before each I/O.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "internal/client/conn.go",
+        "bad": "c, err := net.Dial(\"tcp\", addr)\nif err != nil { return err }\n_, err = io.ReadFull(c, hdr[:])",
+        "good": "d := net.Dialer{Timeout: 5 * time.Second}\nc, err := d.DialContext(ctx, \"tcp\", addr)\nif err != nil { return err }\nc.SetReadDeadline(time.Now().Add(30 * time.Second))\n_, err = io.ReadFull(c, hdr[:])"
+      }
+    },
+    {
+      "id": "node-net-connect-no-timeout",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s|cjs)$",
+      "match": "\\b(net|tls)\\.(connect|createConnection)\\(",
+      "unless": "\\.setTimeout\\(|\\btimeout\\s*:|AbortSignal\\.timeout|signal\\s*:",
+      "message": "Node net/tls socket opened without any timeout: a dead peer leaves the socket (and its pending request) open forever.",
+      "fix": "Pass { timeout } or call socket.setTimeout(ms) and destroy() on the timeout event; add an app heartbeat for long-lived connections.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "src/tcp-client.ts",
+        "bad": "const s = net.connect({ host, port });\ns.on('data', onData);",
+        "good": "const s = net.connect({ host, port, timeout: 10_000 });\ns.on('timeout', () => s.destroy(new Error('idle timeout')));\ns.on('data', onData);"
+      }
+    },
+    {
+      "id": "py-ssl-wrap-socket",
+      "severity": "high",
+      "files": "\\.py$",
+      "match": "\\bssl\\.wrap_socket\\(",
+      "message": "ssl.wrap_socket() was removed in Python 3.12 and by default skips certificate and hostname checks, so the TLS link is open to interception.",
+      "fix": "ctx = ssl.create_default_context(); tls = ctx.wrap_socket(sock, server_hostname=host).",
+      "see": "dns-tls-http-wire.md",
+      "examples": {
+        "path": "lib/tls_client.py",
+        "bad": "tls = ssl.wrap_socket(sock)",
+        "good": "ctx = ssl.create_default_context()\ntls = ctx.wrap_socket(sock, server_hostname=host)"
+      }
+    },
+    {
+      "id": "py-sslcontext-unverified-client",
+      "severity": "high",
+      "files": "\\.py$",
+      "match": "\\bssl\\.SSLContext\\(\\s*(ssl\\.PROTOCOL_(TLS|SSLv23|TLSv1|TLSv1_1|TLSv1_2))?\\s*\\)",
+      "unless": "verify_mode\\s*=\\s*ssl\\.CERT_REQUIRED|load_cert_chain\\(|PROTOCOL_TLS_SERVER",
+      "message": "ssl.SSLContext() with a generic protocol defaults to CERT_NONE and no hostname check: clients accept any certificate.",
+      "fix": "Use ssl.create_default_context() (or SSLContext(ssl.PROTOCOL_TLS_CLIENT)) and pass server_hostname= to wrap_socket.",
+      "see": "dns-tls-http-wire.md",
+      "examples": {
+        "path": "agent/uplink.py",
+        "bad": "ctx = ssl.SSLContext(ssl.PROTOCOL_TLS)\ns = ctx.wrap_socket(raw)",
+        "good": "ctx = ssl.create_default_context()\ns = ctx.wrap_socket(raw, server_hostname=host)"
+      }
+    },
+    {
+      "id": "c-port-without-htons",
+      "severity": "medium",
+      "files": "\\.(c|cc|cpp|cxx|h|hpp)$",
+      "match": "\\.sin6?_port\\s*=\\s*([1-9]\\d{0,4}|[A-Z][A-Z0-9_]*PORT[A-Z0-9_]*)\\s*;",
+      "message": "Port assigned in host byte order: on little-endian CPUs port 8080 goes on the wire as 36895, so connect/bind uses the wrong port.",
+      "fix": "Wrap it: addr.sin_port = htons(port); and convert back with ntohs() when reading; or use getaddrinfo() which fills it correctly.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/net.c",
+        "bad": "addr.sin_port = 8080;",
+        "good": "addr.sin_port = htons(8080);"
+      }
+    },
+    {
+      "id": "socket-linger-zero-rst",
+      "severity": "medium",
+      "files": "\\.(py|c|cc|cpp|cxx|h|hpp|go|java|kt)$",
+      "match": "SO_LINGER\\s*,\\s*struct\\.pack\\(\\s*['\"][^'\"\\n]{1,6}['\"]\\s*,\\s*1\\s*,\\s*0\\s*\\)|struct\\s+linger\\s+\\w+\\s*=\\s*\\{\\s*1\\s*,\\s*0\\s*\\}|l_onoff\\s*=\\s*1\\s*;[^;]{0,80};?\\s*[\\w.>-]*l_linger\\s*=\\s*0\\s*;|\\.SetLinger\\(\\s*0\\s*\\)|setSoLinger\\(\\s*true\\s*,\\s*0\\s*\\)",
+      "message": "SO_LINGER {on, 0}: close() sends RST and throws away unsent data, so the peer sees 'connection reset' and may lose the last response.",
+      "fix": "Close normally (shutdown(SHUT_WR), drain, close); keep linger-0 only for a deliberate abort path and comment why.",
+      "see": "sockets-tcp-udp.md",
+      "examples": {
+        "path": "server/conn.py",
+        "bad": "sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))\nsock.close()",
+        "good": "sock.shutdown(socket.SHUT_WR)\ndrain(sock)\nsock.close()"
+      }
+    },
+    {
+      "id": "py-asyncio-open-connection-no-timeout",
+      "severity": "medium",
+      "files": "\\.py$",
+      "match": "=\\s*await\\s+asyncio\\.open_(unix_)?connection\\(",
+      "unless": "wait_for\\(|asyncio\\.timeout\\(|timeout_at\\(|async_timeout",
+      "message": "asyncio.open_connection() awaited with no timeout: a dropped SYN or silent peer suspends this task for minutes (kernel SYN retries ~131 s) or forever.",
+      "fix": "Wrap it: await asyncio.wait_for(asyncio.open_connection(h, p), 5) or async with asyncio.timeout(5): ...; bound every later read too.",
+      "see": "sockets-tcp-udp.md",
+      "examples": {
+        "path": "app/upstream.py",
+        "bad": "import asyncio\nasync def go(h, p):\n    reader, writer = await asyncio.open_connection(h, p)",
+        "good": "import asyncio\nasync def go(h, p):\n    reader, writer = await asyncio.wait_for(asyncio.open_connection(h, p), 5)"
+      }
+    },
+    {
+      "id": "c-gethostbyname",
+      "severity": "low",
+      "files": "\\.(c|cc|cpp|cxx|h|hpp)$",
+      "match": "\\bgethostbyname2?\\s*\\(",
+      "message": "gethostbyname() is obsolete: IPv4-only in practice, not thread-safe (static buffer), and hides all but one address from connect logic.",
+      "fix": "Use getaddrinfo() with AF_UNSPEC and SOCK_STREAM, try each result in order (Happy Eyeballs if possible), then freeaddrinfo().",
+      "see": "dns-tls-http-wire.md",
+      "examples": {
+        "path": "src/resolve.c",
+        "bad": "struct hostent *he = gethostbyname(host);",
+        "good": "struct addrinfo hints = {0}, *res;\nhints.ai_family = AF_UNSPEC; hints.ai_socktype = SOCK_STREAM;\nint rc = getaddrinfo(host, \"443\", &hints, &res);"
+      }
+    }
+  ]
+}

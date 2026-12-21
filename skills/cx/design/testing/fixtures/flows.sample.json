@@ -1,0 +1,17 @@
+{
+  "baseUrl": "http://127.0.0.1:4173",
+  "flows": [
+    {
+      "name": "Create a workspace",
+      "path": "/smoke.html",
+      "viewport": { "width": 390, "height": 844 },
+      "steps": [
+        { "action": "expectVisible", "target": { "by": "role", "role": "heading", "name": "Request a workspace" } },
+        { "action": "fill", "target": { "by": "label", "value": "Workspace name" }, "value": "Research Studio" },
+        { "action": "click", "target": { "by": "role", "role": "button", "name": "Create workspace" } },
+        { "action": "expectText", "selector": "#result", "text": "Research Studio" },
+        { "action": "screenshot", "name": "workspace-created", "fullPage": true }
+      ]
+    }
+  ]
+}

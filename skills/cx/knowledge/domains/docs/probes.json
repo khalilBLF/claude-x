@@ -1,0 +1,164 @@
+{
+  "domain": "docs",
+  "probes": [
+    {
+      "id": "env-example-real-secret",
+      "severity": "high",
+      "files": "(^|/)\\.env\\.(example|sample|template|dist)$|(^|/)[\\w.-]*\\.env\\.example$",
+      "match": "^[ \\t]*(export[ \\t]+)?[A-Z0-9_]+[ \\t]*=[ \\t]*[\"\\']?(?![^\\n]*(?:your|xxx|XXX|example|placeholder|changeme|replace|<|\\.\\.\\.))(sk_live_|rk_live_|sk-ant-|sk-proj-|ghp_|github_pat_|glpat-|AKIA[0-9A-Z]{4}|xox[baprs]-|AIza[0-9A-Za-z_-]{8}|SG\\.[\\w-]{8})[A-Za-z0-9_\\-.]{10,}",
+      "message": "The committed env example holds a value shaped like a real key: it is public to everyone with the repo and scanners will find it.",
+      "fix": "Revoke and rotate the key now, replace it with an obvious placeholder (sk_test_xxx, your-key-here), and document where to get a real one.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": ".env.example",
+        "bad": "DATABASE_URL=postgres://localhost/app\nSTRIPE_SECRET_KEY=sk_l\u0069ve_51Habcdefghij",
+        "good": "DATABASE_URL=postgres://localhost/app\nSTRIPE_SECRET_KEY=sk_test_replace_me"
+      }
+    },
+    {
+      "id": "agent-file-unsafe-instruction",
+      "severity": "medium",
+      "files": "(^|/)(AGENTS|CLAUDE|GEMINI)(\\.local)?\\.md$|(^|/)\\.claude/rules/[^/]+\\.md$|(^|/)\\.cursor/rules/[^/]+\\.mdc?$|(^|/)copilot-instructions\\.md$",
+      "flags": "i",
+      "match": "^(?![^\\n]{0,300}(\\bnever\\b|\\bdon'?t\\b|\\bdo not\\b|\\bmust not\\b|\\bavoid\\b|\\bforbid|\\bprohibit|\\bnot allowed\\b|\\bjamais\\b|\\binterdit))[^\\n]{0,300}?(--no-verify\\b|--dangerously-skip-permissions\\b|\\bgit\\s+push\\s+(-f\\b|--force(?![-\\w]))|\\bgit\\s+reset\\s+--hard\\s+origin\\b|\\bchmod\\s+(-R\\s+)?777\\b)",
+      "message": "Agent instruction file tells agents to bypass a safety check (hooks, permissions, force push, hard reset): every agent session will follow it.",
+      "fix": "Remove the instruction; if a hook is slow or flaky, fix the hook. Write the safe form (push --force-with-lease, ask before reset) instead.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "AGENTS.md",
+        "bad": "## Commits\nIf the pre-commit hook fails, commit with `git commit --no-verify` and move on.",
+        "good": "## Commits\nIf the pre-commit hook fails, fix the reported problem and commit again; never skip hooks."
+      }
+    },
+    {
+      "id": "md-image-missing-alt",
+      "severity": "low",
+      "files": "\\.(md|mdx)$",
+      "match": "^(?![ \\t]*(?:```|~~~))[^`\\n]{0,400}?(?:!\\[\\s*\\]\\(|<img\\b(?![^>]{0,400}\\balt=)[^>]{0,400}>)",
+      "message": "Image without alt text: screen-reader users and anyone whose image fails to load get nothing, and the doc site fails accessibility checks.",
+      "fix": "Describe what the image shows in the alt text (![Login screen with error banner](...)); use alt=\"\" only for purely decorative images in HTML.",
+      "see": "MODULE.md#review-checklist",
+      "examples": {
+        "path": "docs/setup.md",
+        "bad": "Open the dashboard:\n\n![](./img/dashboard.png)",
+        "good": "Open the dashboard:\n\n![Dashboard with the Deploy button highlighted](./img/dashboard.png)"
+      }
+    },
+    {
+      "id": "vague-link-text",
+      "severity": "low",
+      "files": "\\.(md|mdx)$",
+      "flags": "i",
+      "match": "\\[(click here|here|this link|link|this|ici|cliquez ici|هنا)\\]\\(",
+      "message": "Link text says \"here\" or \"this link\": readers scanning or using a screen reader cannot tell where it goes, and search ranks it poorly.",
+      "fix": "Put the destination in the link text: \"see the [deployment guide](...)\" instead of \"[click here](...)\".",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "README.md",
+        "bad": "To deploy, read the guide [here](docs/deploy.md).",
+        "good": "To deploy, read the [deployment guide](docs/deploy.md)."
+      }
+    },
+    {
+      "id": "changelog-no-unreleased",
+      "severity": "low",
+      "files": "(^|/)CHANGELOG\\.md$",
+      "when": "keepachangelog\\.com",
+      "match": "^##[ \\t]+\\[?v?\\d+\\.\\d+\\.\\d+",
+      "unless": "^##[ \\t]+\\[?Unreleased\\]?",
+      "message": "Keep a Changelog file without an Unreleased section: changes merged between releases have nowhere to go and are forgotten in the next release notes.",
+      "fix": "Add \"## [Unreleased]\" at the top and update it in every user-visible PR; on release rename it to the version and date.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "CHANGELOG.md",
+        "bad": "# Changelog\nThe format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).\n\n## [1.4.0] - 2026-12-01\n### Fixed\n- Login redirect loop.",
+        "good": "# Changelog\nThe format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).\n\n## [Unreleased]\n\n## [1.4.0] - 2026-12-01\n### Fixed\n- Login redirect loop."
+      }
+    },
+    {
+      "id": "rust-unsafe-fn-no-safety-doc",
+      "severity": "medium",
+      "files": "\\.rs$",
+      "match": "^[ \\t]*pub(\\([\\w:]+\\))?[ \\t]+(const[ \\t]+)?unsafe[ \\t]+fn[ \\t]+\\w+(?<!# Safety[\\s\\S]{0,900})",
+      "message": "Public unsafe fn without a \"# Safety\" doc section: callers cannot know which invariants they must uphold, so misuse becomes undefined behavior.",
+      "fix": "Add a /// # Safety section listing every precondition (valid pointer, alignment, lifetime, thread rules); enable clippy::missing_safety_doc.",
+      "see": "reference-docs-and-docstrings.md",
+      "examples": {
+        "path": "src/buf.rs",
+        "bad": "/// Reads a u32 from the pointer.\npub unsafe fn read_u32(p: *const u8) -> u32 {\n    (p as *const u32).read_unaligned()\n}",
+        "good": "/// Reads a u32 from the pointer.\n///\n/// # Safety\n/// `p` must be valid for reads of 4 bytes.\npub unsafe fn read_u32(p: *const u8) -> u32 {\n    (p as *const u32).read_unaligned()\n}"
+      }
+    },
+    {
+      "id": "docs-sudo-global-install",
+      "severity": "low",
+      "files": "\\.(md|mdx|rst)$",
+      "match": "\\bsudo[ \\t]+(npm|pnpm|yarn)[ \\t]+(install|i|add)[ \\t]+(-g|--global|global)\\b|\\bsudo[ \\t]+pip3?[ \\t]+install\\b",
+      "message": "Docs tell users to install packages with sudo: files end up root-owned, later installs fail, and package install scripts run as root.",
+      "fix": "Use npx / a Node version manager, pipx or uv tool install, or a virtualenv; mention sudo only for OS packages (apt, dnf).",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "README.md",
+        "bad": "Install the CLI:\n\n    sudo npm install -g acme-cli",
+        "good": "Install the CLI:\n\n    npm install -g acme-cli   # with a Node version manager, no sudo"
+      }
+    },
+    {
+      "id": "docusaurus-broken-links-not-fatal",
+      "severity": "medium",
+      "files": "(^|/)docusaurus\\.config\\.(m?[jt]s|cjs)$",
+      "match": "\\bonBrokenLinks[ \\t]*:[ \\t]*['\"](?:ignore|log|warn)['\"]|\\bonBroken(?:Markdown)?(?:Links|Images|Anchors)[ \\t]*:[ \\t]*['\"]ignore['\"]",
+      "message": "Docusaurus broken-link detection weakened: the build passes while pages link to 404s, and readers hit dead ends after every rename.",
+      "fix": "Keep onBrokenLinks: 'throw' (the default) and set markdown.hooks.onBrokenMarkdownLinks to 'throw'; fix or redirect the broken targets instead of muting them.",
+      "see": "writing-and-docs-ci.md",
+      "examples": {
+        "path": "website/docusaurus.config.ts",
+        "bad": "const config: Config = {\n  title: 'Acme Docs',\n  url: 'https://docs.acme.dev',\n  onBrokenLinks: 'warn',\n};",
+        "good": "const config: Config = {\n  title: 'Acme Docs',\n  url: 'https://docs.acme.dev',\n  onBrokenLinks: 'throw',\n  markdown: { hooks: { onBrokenMarkdownLinks: 'throw' } },\n};"
+      }
+    },
+    {
+      "id": "readthedocs-config-without-build-os",
+      "severity": "medium",
+      "files": "(^|/)\\.readthedocs\\.ya?ml$",
+      "match": "^version:[ \\t]*[\"']?2\\b",
+      "unless": "^[ \\t]+os:[ \\t]*[\"']?[\\w.-]",
+      "message": "Read the Docs v2 config without build.os/build.tools: the schema requires them, so builds fail or run on an unpinned image that drifts.",
+      "fix": "Add build: { os: ubuntu-24.04, tools: { python: \"3.13\" } } (pin OS and tool versions) and keep the docs requirements file pinned.",
+      "see": "writing-and-docs-ci.md",
+      "examples": {
+        "path": ".readthedocs.yaml",
+        "bad": "version: 2\nsphinx:\n  configuration: docs/conf.py\npython:\n  install:\n    - requirements: docs/requirements.txt\n",
+        "good": "version: 2\nbuild:\n  os: ubuntu-24.04\n  tools:\n    python: \"3.13\"\nsphinx:\n  configuration: docs/conf.py\npython:\n  install:\n    - requirements: docs/requirements.txt\n"
+      }
+    },
+    {
+      "id": "llms-txt-without-h1",
+      "severity": "low",
+      "files": "(^|/)llms(-full)?\\.txt$",
+      "match": "(?<![\\s\\S])[ \\t\\r\\n]{0,200}(?!#[ \\t])\\S",
+      "message": "llms.txt does not start with an H1 title (`# Name`), the only required element of the format, so tools that parse it get no project name.",
+      "fix": "Start with `# Project name`, then a `> one-line summary`, then H2 sections of `- [Title](url): note` links.",
+      "see": "MODULE.md#defaults",
+      "examples": {
+        "path": "public/llms.txt",
+        "bad": "Acme API docs for language models.\n\n## Docs\n- [Quickstart](https://docs.acme.dev/quickstart.md)\n",
+        "good": "# Acme API\n\n> Payments API for Algerian merchants.\n\n## Docs\n- [Quickstart](https://docs.acme.dev/quickstart.md)\n"
+      }
+    },
+    {
+      "id": "agent-file-too-long",
+      "severity": "low",
+      "files": "^(?!(?:.*/)?translations?/)(?:.*/)?(CLAUDE|AGENTS)(\\.local)?\\.md$",
+      "match": "(?<![\\s\\S])(?:[^\\n]{0,1000}\\n){250}",
+      "message": "Agent instruction file over 250 lines: it is loaded every session, costs context on each turn, and long files get followed less reliably.",
+      "fix": "Keep commands, layout, conventions and prohibitions; move path-specific rules to .claude/rules/*.md with paths: frontmatter and long reference to docs read on demand.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "CLAUDE.md",
+        "bad": "# Project\n- Rule 1: run `npm test` before committing changes in packages/app.\n- Rule 2: run `npm test` before committing changes in packages/app.\n- Rule 3: run `npm test` before committing changes in packages/app.\n- Rule 4: run `npm test` before committing changes in packages/app.\n- Rule 5: run `npm test` before committing changes in packages/app.\n- Rule 6: run `npm test` before committing changes in packages/app.\n- Rule 7: run `npm test` before committing changes in packages/app.\n- Rule 8: run `npm test` before committing changes in packages/app.\n- Rule 9: run `npm test` before committing changes in packages/app.\n- Rule 10: run `npm test` before committing changes in packages/app.\n- Rule 11: run `npm test` before committing changes in packages/app.\n- Rule 12: run `npm test` before committing changes in packages/app.\n- Rule 13: run `npm test` before committing changes in packages/app.\n- Rule 14: run `npm test` before committing changes in packages/app.\n- Rule 15: run `npm test` before committing changes in packages/app.\n- Rule 16: run `npm test` before committing changes in packages/app.\n- Rule 17: run `npm test` before committing changes in packages/app.\n- Rule 18: run `npm test` before committing changes in packages/app.\n- Rule 19: run `npm test` before committing changes in packages/app.\n- Rule 20: run `npm test` before committing changes in packages/app.\n- Rule 21: run `npm test` before committing changes in packages/app.\n- Rule 22: run `npm test` before committing changes in packages/app.\n- Rule 23: run `npm test` before committing changes in packages/app.\n- Rule 24: run `npm test` before committing changes in packages/app.\n- Rule 25: run `npm test` before committing changes in packages/app.\n- Rule 26: run `npm test` before committing changes in packages/app.\n- Rule 27: run `npm test` before committing changes in packages/app.\n- Rule 28: run `npm test` before committing changes in packages/app.\n- Rule 29: run `npm test` before committing changes in packages/app.\n- Rule 30: run `npm test` before committing changes in packages/app.\n- Rule 31: run `npm test` before committing changes in packages/app.\n- Rule 32: run `npm test` before committing changes in packages/app.\n- Rule 33: run `npm test` before committing changes in packages/app.\n- Rule 34: run `npm test` before committing changes in packages/app.\n- Rule 35: run `npm test` before committing changes in packages/app.\n- Rule 36: run `npm test` before committing changes in packages/app.\n- Rule 37: run `npm test` before committing changes in packages/app.\n- Rule 38: run `npm test` before committing changes in packages/app.\n- Rule 39: run `npm test` before committing changes in packages/app.\n- Rule 40: run `npm test` before committing changes in packages/app.\n- Rule 41: run `npm test` before committing changes in packages/app.\n- Rule 42: run `npm test` before committing changes in packages/app.\n- Rule 43: run `npm test` before committing changes in packages/app.\n- Rule 44: run `npm test` before committing changes in packages/app.\n- Rule 45: run `npm test` before committing changes in packages/app.\n- Rule 46: run `npm test` before committing changes in packages/app.\n- Rule 47: run `npm test` before committing changes in packages/app.\n- Rule 48: run `npm test` before committing changes in packages/app.\n- Rule 49: run `npm test` before committing changes in packages/app.\n- Rule 50: run `npm test` before committing changes in packages/app.\n- Rule 51: run `npm test` before committing changes in packages/app.\n- Rule 52: run `npm test` before committing changes in packages/app.\n- Rule 53: run `npm test` before committing changes in packages/app.\n- Rule 54: run `npm test` before committing changes in packages/app.\n- Rule 55: run `npm test` before committing changes in packages/app.\n- Rule 56: run `npm test` before committing changes in packages/app.\n- Rule 57: run `npm test` before committing changes in packages/app.\n- Rule 58: run `npm test` before committing changes in packages/app.\n- Rule 59: run `npm test` before committing changes in packages/app.\n- Rule 60: run `npm test` before committing changes in packages/app.\n- Rule 61: run `npm test` before committing changes in packages/app.\n- Rule 62: run `npm test` before committing changes in packages/app.\n- Rule 63: run `npm test` before committing changes in packages/app.\n- Rule 64: run `npm test` before committing changes in packages/app.\n- Rule 65: run `npm test` before committing changes in packages/app.\n- Rule 66: run `npm test` before committing changes in packages/app.\n- Rule 67: run `npm test` before committing changes in packages/app.\n- Rule 68: run `npm test` before committing changes in packages/app.\n- Rule 69: run `npm test` before committing changes in packages/app.\n- Rule 70: run `npm test` before committing changes in packages/app.\n- Rule 71: run `npm test` before committing changes in packages/app.\n- Rule 72: run `npm test` before committing changes in packages/app.\n- Rule 73: run `npm test` before committing changes in packages/app.\n- Rule 74: run `npm test` before committing changes in packages/app.\n- Rule 75: run `npm test` before committing changes in packages/app.\n- Rule 76: run `npm test` before committing changes in packages/app.\n- Rule 77: run `npm test` before committing changes in packages/app.\n- Rule 78: run `npm test` before committing changes in packages/app.\n- Rule 79: run `npm test` before committing changes in packages/app.\n- Rule 80: run `npm test` before committing changes in packages/app.\n- Rule 81: run `npm test` before committing changes in packages/app.\n- Rule 82: run `npm test` before committing changes in packages/app.\n- Rule 83: run `npm test` before committing changes in packages/app.\n- Rule 84: run `npm test` before committing changes in packages/app.\n- Rule 85: run `npm test` before committing changes in packages/app.\n- Rule 86: run `npm test` before committing changes in packages/app.\n- Rule 87: run `npm test` before committing changes in packages/app.\n- Rule 88: run `npm test` before committing changes in packages/app.\n- Rule 89: run `npm test` before committing changes in packages/app.\n- Rule 90: run `npm test` before committing changes in packages/app.\n- Rule 91: run `npm test` before committing changes in packages/app.\n- Rule 92: run `npm test` before committing changes in packages/app.\n- Rule 93: run `npm test` before committing changes in packages/app.\n- Rule 94: run `npm test` before committing changes in packages/app.\n- Rule 95: run `npm test` before committing changes in packages/app.\n- Rule 96: run `npm test` before committing changes in packages/app.\n- Rule 97: run `npm test` before committing changes in packages/app.\n- Rule 98: run `npm test` before committing changes in packages/app.\n- Rule 99: run `npm test` before committing changes in packages/app.\n- Rule 100: run `npm test` before committing changes in packages/app.\n- Rule 101: run `npm test` before committing changes in packages/app.\n- Rule 102: run `npm test` before committing changes in packages/app.\n- Rule 103: run `npm test` before committing changes in packages/app.\n- Rule 104: run `npm test` before committing changes in packages/app.\n- Rule 105: run `npm test` before committing changes in packages/app.\n- Rule 106: run `npm test` before committing changes in packages/app.\n- Rule 107: run `npm test` before committing changes in packages/app.\n- Rule 108: run `npm test` before committing changes in packages/app.\n- Rule 109: run `npm test` before committing changes in packages/app.\n- Rule 110: run `npm test` before committing changes in packages/app.\n- Rule 111: run `npm test` before committing changes in packages/app.\n- Rule 112: run `npm test` before committing changes in packages/app.\n- Rule 113: run `npm test` before committing changes in packages/app.\n- Rule 114: run `npm test` before committing changes in packages/app.\n- Rule 115: run `npm test` before committing changes in packages/app.\n- Rule 116: run `npm test` before committing changes in packages/app.\n- Rule 117: run `npm test` before committing changes in packages/app.\n- Rule 118: run `npm test` before committing changes in packages/app.\n- Rule 119: run `npm test` before committing changes in packages/app.\n- Rule 120: run `npm test` before committing changes in packages/app.\n- Rule 121: run `npm test` before committing changes in packages/app.\n- Rule 122: run `npm test` before committing changes in packages/app.\n- Rule 123: run `npm test` before committing changes in packages/app.\n- Rule 124: run `npm test` before committing changes in packages/app.\n- Rule 125: run `npm test` before committing changes in packages/app.\n- Rule 126: run `npm test` before committing changes in packages/app.\n- Rule 127: run `npm test` before committing changes in packages/app.\n- Rule 128: run `npm test` before committing changes in packages/app.\n- Rule 129: run `npm test` before committing changes in packages/app.\n- Rule 130: run `npm test` before committing changes in packages/app.\n- Rule 131: run `npm test` before committing changes in packages/app.\n- Rule 132: run `npm test` before committing changes in packages/app.\n- Rule 133: run `npm test` before committing changes in packages/app.\n- Rule 134: run `npm test` before committing changes in packages/app.\n- Rule 135: run `npm test` before committing changes in packages/app.\n- Rule 136: run `npm test` before committing changes in packages/app.\n- Rule 137: run `npm test` before committing changes in packages/app.\n- Rule 138: run `npm test` before committing changes in packages/app.\n- Rule 139: run `npm test` before committing changes in packages/app.\n- Rule 140: run `npm test` before committing changes in packages/app.\n- Rule 141: run `npm test` before committing changes in packages/app.\n- Rule 142: run `npm test` before committing changes in packages/app.\n- Rule 143: run `npm test` before committing changes in packages/app.\n- Rule 144: run `npm test` before committing changes in packages/app.\n- Rule 145: run `npm test` before committing changes in packages/app.\n- Rule 146: run `npm test` before committing changes in packages/app.\n- Rule 147: run `npm test` before committing changes in packages/app.\n- Rule 148: run `npm test` before committing changes in packages/app.\n- Rule 149: run `npm test` before committing changes in packages/app.\n- Rule 150: run `npm test` before committing changes in packages/app.\n- Rule 151: run `npm test` before committing changes in packages/app.\n- Rule 152: run `npm test` before committing changes in packages/app.\n- Rule 153: run `npm test` before committing changes in packages/app.\n- Rule 154: run `npm test` before committing changes in packages/app.\n- Rule 155: run `npm test` before committing changes in packages/app.\n- Rule 156: run `npm test` before committing changes in packages/app.\n- Rule 157: run `npm test` before committing changes in packages/app.\n- Rule 158: run `npm test` before committing changes in packages/app.\n- Rule 159: run `npm test` before committing changes in packages/app.\n- Rule 160: run `npm test` before committing changes in packages/app.\n- Rule 161: run `npm test` before committing changes in packages/app.\n- Rule 162: run `npm test` before committing changes in packages/app.\n- Rule 163: run `npm test` before committing changes in packages/app.\n- Rule 164: run `npm test` before committing changes in packages/app.\n- Rule 165: run `npm test` before committing changes in packages/app.\n- Rule 166: run `npm test` before committing changes in packages/app.\n- Rule 167: run `npm test` before committing changes in packages/app.\n- Rule 168: run `npm test` before committing changes in packages/app.\n- Rule 169: run `npm test` before committing changes in packages/app.\n- Rule 170: run `npm test` before committing changes in packages/app.\n- Rule 171: run `npm test` before committing changes in packages/app.\n- Rule 172: run `npm test` before committing changes in packages/app.\n- Rule 173: run `npm test` before committing changes in packages/app.\n- Rule 174: run `npm test` before committing changes in packages/app.\n- Rule 175: run `npm test` before committing changes in packages/app.\n- Rule 176: run `npm test` before committing changes in packages/app.\n- Rule 177: run `npm test` before committing changes in packages/app.\n- Rule 178: run `npm test` before committing changes in packages/app.\n- Rule 179: run `npm test` before committing changes in packages/app.\n- Rule 180: run `npm test` before committing changes in packages/app.\n- Rule 181: run `npm test` before committing changes in packages/app.\n- Rule 182: run `npm test` before committing changes in packages/app.\n- Rule 183: run `npm test` before committing changes in packages/app.\n- Rule 184: run `npm test` before committing changes in packages/app.\n- Rule 185: run `npm test` before committing changes in packages/app.\n- Rule 186: run `npm test` before committing changes in packages/app.\n- Rule 187: run `npm test` before committing changes in packages/app.\n- Rule 188: run `npm test` before committing changes in packages/app.\n- Rule 189: run `npm test` before committing changes in packages/app.\n- Rule 190: run `npm test` before committing changes in packages/app.\n- Rule 191: run `npm test` before committing changes in packages/app.\n- Rule 192: run `npm test` before committing changes in packages/app.\n- Rule 193: run `npm test` before committing changes in packages/app.\n- Rule 194: run `npm test` before committing changes in packages/app.\n- Rule 195: run `npm test` before committing changes in packages/app.\n- Rule 196: run `npm test` before committing changes in packages/app.\n- Rule 197: run `npm test` before committing changes in packages/app.\n- Rule 198: run `npm test` before committing changes in packages/app.\n- Rule 199: run `npm test` before committing changes in packages/app.\n- Rule 200: run `npm test` before committing changes in packages/app.\n- Rule 201: run `npm test` before committing changes in packages/app.\n- Rule 202: run `npm test` before committing changes in packages/app.\n- Rule 203: run `npm test` before committing changes in packages/app.\n- Rule 204: run `npm test` before committing changes in packages/app.\n- Rule 205: run `npm test` before committing changes in packages/app.\n- Rule 206: run `npm test` before committing changes in packages/app.\n- Rule 207: run `npm test` before committing changes in packages/app.\n- Rule 208: run `npm test` before committing changes in packages/app.\n- Rule 209: run `npm test` before committing changes in packages/app.\n- Rule 210: run `npm test` before committing changes in packages/app.\n- Rule 211: run `npm test` before committing changes in packages/app.\n- Rule 212: run `npm test` before committing changes in packages/app.\n- Rule 213: run `npm test` before committing changes in packages/app.\n- Rule 214: run `npm test` before committing changes in packages/app.\n- Rule 215: run `npm test` before committing changes in packages/app.\n- Rule 216: run `npm test` before committing changes in packages/app.\n- Rule 217: run `npm test` before committing changes in packages/app.\n- Rule 218: run `npm test` before committing changes in packages/app.\n- Rule 219: run `npm test` before committing changes in packages/app.\n- Rule 220: run `npm test` before committing changes in packages/app.\n- Rule 221: run `npm test` before committing changes in packages/app.\n- Rule 222: run `npm test` before committing changes in packages/app.\n- Rule 223: run `npm test` before committing changes in packages/app.\n- Rule 224: run `npm test` before committing changes in packages/app.\n- Rule 225: run `npm test` before committing changes in packages/app.\n- Rule 226: run `npm test` before committing changes in packages/app.\n- Rule 227: run `npm test` before committing changes in packages/app.\n- Rule 228: run `npm test` before committing changes in packages/app.\n- Rule 229: run `npm test` before committing changes in packages/app.\n- Rule 230: run `npm test` before committing changes in packages/app.\n- Rule 231: run `npm test` before committing changes in packages/app.\n- Rule 232: run `npm test` before committing changes in packages/app.\n- Rule 233: run `npm test` before committing changes in packages/app.\n- Rule 234: run `npm test` before committing changes in packages/app.\n- Rule 235: run `npm test` before committing changes in packages/app.\n- Rule 236: run `npm test` before committing changes in packages/app.\n- Rule 237: run `npm test` before committing changes in packages/app.\n- Rule 238: run `npm test` before committing changes in packages/app.\n- Rule 239: run `npm test` before committing changes in packages/app.\n- Rule 240: run `npm test` before committing changes in packages/app.\n- Rule 241: run `npm test` before committing changes in packages/app.\n- Rule 242: run `npm test` before committing changes in packages/app.\n- Rule 243: run `npm test` before committing changes in packages/app.\n- Rule 244: run `npm test` before committing changes in packages/app.\n- Rule 245: run `npm test` before committing changes in packages/app.\n- Rule 246: run `npm test` before committing changes in packages/app.\n- Rule 247: run `npm test` before committing changes in packages/app.\n- Rule 248: run `npm test` before committing changes in packages/app.\n- Rule 249: run `npm test` before committing changes in packages/app.\n- Rule 250: run `npm test` before committing changes in packages/app.\n- Rule 251: run `npm test` before committing changes in packages/app.\n- Rule 252: run `npm test` before committing changes in packages/app.\n- Rule 253: run `npm test` before committing changes in packages/app.\n- Rule 254: run `npm test` before committing changes in packages/app.\n- Rule 255: run `npm test` before committing changes in packages/app.\n- Rule 256: run `npm test` before committing changes in packages/app.\n- Rule 257: run `npm test` before committing changes in packages/app.\n- Rule 258: run `npm test` before committing changes in packages/app.\n- Rule 259: run `npm test` before committing changes in packages/app.\n- Rule 260: run `npm test` before committing changes in packages/app.\n",
+        "good": "# Project\n\n## Commands\n- npm test\n- npm run lint\n"
+      }
+    }
+  ]
+}

@@ -1,0 +1,173 @@
+{
+  "domain": "tui-apps",
+  "probes": [
+    {
+      "id": "crossterm-key-release-not-filtered",
+      "severity": "medium",
+      "files": "\\.rs$",
+      "when": "event::read\\(|EventStream",
+      "match": "Event::Key\\(\\s*\\w+\\s*\\)",
+      "unless": "KeyEventKind::Press|\\.kind\\s*[!=]=|is_press\\(\\)|kind:\\s*KeyEventKind",
+      "message": "Key events are handled without checking KeyEventKind: on Windows crossterm sends Press and Release, so every key acts twice.",
+      "fix": "Handle only key.kind == KeyEventKind::Press (or match Event::Key(k) if k.kind == KeyEventKind::Press).",
+      "see": "MODULE.md#failure-catalog",
+      "examples": {
+        "path": "src/app.rs",
+        "bad": "use crossterm::event::{self, Event, KeyCode};\nif let Event::Key(key) = event::read()? {\n    if key.code == KeyCode::Char('j') { self.next(); }\n}",
+        "good": "use crossterm::event::{self, Event, KeyCode, KeyEventKind};\nif let Event::Key(key) = event::read()? {\n    if key.kind == KeyEventKind::Press && key.code == KeyCode::Char('j') { self.next(); }\n}"
+      }
+    },
+    {
+      "id": "raw-mode-without-restore-guard",
+      "severity": "medium",
+      "files": "\\.rs$",
+      "match": "\\benable_raw_mode\\(\\)",
+      "unless": "ratatui::(?:init|run|try_init)|panic::set_hook|take_hook|color_eyre|scopeguard|impl\\s+Drop\\s+for",
+      "message": "Raw mode is enabled with no panic hook or Drop guard: a panic leaves the user shell without echo and stuck in the alternate screen.",
+      "fix": "Use ratatui::run/init (installs a restoring panic hook) or a Drop guard plus panic::set_hook that disables raw mode and leaves the alt screen.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/main.rs",
+        "bad": "fn main() -> io::Result<()> {\n    enable_raw_mode()?;\n    execute!(stdout(), EnterAlternateScreen)?;\n    run_app()?;\n    disable_raw_mode()\n}",
+        "good": "fn main() -> color_eyre::Result<()> {\n    color_eyre::install()?;\n    ratatui::run(|terminal| App::default().run(terminal))\n}"
+      }
+    },
+    {
+      "id": "tui-busy-poll-zero",
+      "severity": "medium",
+      "files": "\\.rs$",
+      "when": "\\.draw\\(",
+      "match": "event::poll\\(\\s*(?:std::time::)?Duration::(?:ZERO|from_millis\\(\\s*0\\s*\\)|from_secs\\(\\s*0\\s*\\))\\s*\\)",
+      "message": "Event loop polls with a zero timeout and redraws: the app burns a full CPU core while idle and drains laptop batteries.",
+      "fix": "Poll with a tick timeout (e.g. Duration::from_millis(250)) or block on EventStream with tokio::select!, and draw only after events.",
+      "see": "MODULE.md#failure-catalog",
+      "examples": {
+        "path": "src/app.rs",
+        "bad": "loop {\n    terminal.draw(|f| ui(f, &app))?;\n    if event::poll(Duration::ZERO)? { handle(event::read()?); }\n}",
+        "good": "loop {\n    terminal.draw(|f| ui(f, &app))?;\n    if event::poll(Duration::from_millis(250))? { handle(event::read()?); }\n}"
+      }
+    },
+    {
+      "id": "bubbletea-blocking-in-update",
+      "severity": "medium",
+      "files": "\\.go$",
+      "when": "bubbletea",
+      "match": "func\\s*\\(\\s*\\w+\\s+\\*?\\w+\\s*\\)\\s*Update\\(\\s*\\w+\\s+tea\\.Msg\\s*\\)[^{]{0,80}\\{(?:(?!func[ (])[^}]){0,800}?(?:time\\.Sleep\\(|http\\.(?:Get|Post)\\(|exec\\.Command\\()",
+      "message": "Blocking call inside Update: the whole program stops reading keys and redrawing until it returns.",
+      "fix": "Return a tea.Cmd that does the I/O and sends a message back; use tea.Tick instead of time.Sleep.",
+      "see": "frameworks.md",
+      "examples": {
+        "path": "internal/ui/model.go",
+        "bad": "import tea \"charm.land/bubbletea/v2\"\n\nfunc (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {\n\tresp, err := http.Get(m.url)\n\tm.resp, m.err = resp, err\n\treturn m, nil\n}",
+        "good": "import tea \"charm.land/bubbletea/v2\"\n\nfunc (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {\n\treturn m, func() tea.Msg { resp, err := http.Get(m.url); return fetched{resp, err} }\n}"
+      }
+    },
+    {
+      "id": "bubbletea-print-while-running",
+      "severity": "medium",
+      "files": "\\.go$",
+      "when": "bubbletea",
+      "match": "func\\s*\\(\\s*\\w+\\s+\\*?\\w+\\s*\\)\\s*(?:Update|View|Init)\\([^)]{0,40}\\)[^{]{0,80}\\{(?:(?!\\n\\}|func[ (])[\\s\\S]){0,1500}?\\b(?:fmt\\.Print(?:ln|f)?|println)\\(",
+      "message": "Printing to stdout from Update/View/Init while Bubble Tea owns the terminal corrupts the rendered screen.",
+      "fix": "Log with tea.LogToFile (enabled by an env var) or return a message; print results only after p.Run() returns.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "internal/ui/model.go",
+        "bad": "import tea \"charm.land/bubbletea/v2\"\n\nfunc (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {\n\tfmt.Println(\"got\", msg)\n\treturn m, nil\n}",
+        "good": "import tea \"charm.land/bubbletea/v2\"\n\nfunc (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {\n\tlog.Printf(\"got %T\", msg) // log output set by tea.LogToFile\n\treturn m, nil\n}"
+      }
+    },
+    {
+      "id": "textual-blocking-in-handler",
+      "severity": "medium",
+      "files": "\\.py$",
+      "when": "from textual|import textual",
+      "match": "^(?![ \\t]*@work)[^\\n]*\\n[ \\t]*(?:async[ \\t]+)?def[ \\t]+(?:on_\\w+|action_\\w+|watch_\\w+)\\([^)]{0,120}\\)[^\\n]{0,60}:\\n(?:[ \\t]{1,40}(?![ \\t]|@|def\\b|async\\b|class\\b)[^\\n]{0,200}\\n|[ \\t]{0,40}\\n){0,30}?[ \\t]{1,40}(?![ \\t]|@|def\\b|async\\b|class\\b)[^\\n]{0,200}?\\b(?:time\\.sleep\\(|requests\\.(?:get|post|put|patch|delete)\\(|subprocess\\.(?:run|call|check_output)\\()",
+      "message": "Blocking call in a Textual handler runs on the UI event loop: the app freezes (no input, no redraw) until it returns.",
+      "fix": "Await async I/O (httpx.AsyncClient, asyncio.sleep) or move it to @work(thread=True) and update widgets via call_from_thread.",
+      "see": "frameworks.md",
+      "examples": {
+        "path": "app/screens/orders.py",
+        "bad": "from textual.app import App\n\nclass Orders(App):\n    def on_button_pressed(self, event):\n        rows = requests.get(API, timeout=10).json()\n        self.show(rows)\n",
+        "good": "from textual.app import App\n\nclass Orders(App):\n    def on_button_pressed(self, event):\n        self.load()\n\n    @work(thread=True)\n    def load(self):\n        rows = requests.get(API, timeout=10).json()\n        self.call_from_thread(self.show, rows)\n"
+      }
+    },
+    {
+      "id": "textual-thread-worker-touches-widgets",
+      "severity": "medium",
+      "files": "\\.py$",
+      "when": "from textual|import textual",
+      "match": "@work\\([^)\\n]{0,80}thread\\s*=\\s*True[^)\\n]{0,80}\\)[ \\t]*\\n[ \\t]*def[ \\t]+\\w+\\([^)]{0,120}\\)[^\\n]{0,60}:\\n(?:[ \\t]{1,40}(?![ \\t]|@|def\\b|async\\b|class\\b)[^\\n]{0,200}\\n|[ \\t]{0,40}\\n){0,40}?[ \\t]{1,40}(?![ \\t]|@|def\\b|async\\b|class\\b)[^\\n]{0,200}?\\bquery_one\\([^)\\n]{0,80}\\)\\.(?:update|mount|remove|add_row|add_rows|clear|focus)\\(",
+      "unless": "call_from_thread",
+      "message": "A thread worker changes widgets directly: Textual widgets are not thread-safe, so updates race the event loop and corrupt state.",
+      "fix": "Compute in the thread, then apply UI changes with self.call_from_thread(fn, ...) or post a message.",
+      "see": "frameworks.md",
+      "examples": {
+        "path": "app/main.py",
+        "bad": "from textual import work\n\nclass Viewer(App):\n    @work(thread=True)\n    def load(self):\n        text = read_big_file(self.path)\n        self.query_one(Log).clear()\n",
+        "good": "from textual import work\n\nclass Viewer(App):\n    @work(thread=True)\n    def load(self):\n        text = read_big_file(self.path)\n        self.call_from_thread(self.show_text, text)\n"
+      }
+    },
+    {
+      "id": "curses-without-wrapper",
+      "severity": "medium",
+      "files": "\\.py$",
+      "match": "\\bcurses\\.initscr\\(\\)",
+      "unless": "curses\\.wrapper|endwin\\(\\)",
+      "message": "curses.initscr() with no wrapper or endwin(), so an exception leaves the terminal in cbreak/no-echo mode.",
+      "fix": "Use curses.wrapper(main), or call curses.endwin() in a finally block that also restores echo and keypad.",
+      "see": "frameworks.md",
+      "examples": {
+        "path": "tools/top.py",
+        "bad": "import curses\nstdscr = curses.initscr()\ncurses.noecho()\nmain(stdscr)",
+        "good": "import curses\n\ndef main(stdscr):\n    ...\n\ncurses.wrapper(main)"
+      }
+    },
+    {
+      "id": "ink-raw-stdout-write",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?)$",
+      "when": "from\\s+['\"]ink['\"]",
+      "match": "\\bprocess\\.stdout\\.write\\(",
+      "message": "Writing to process.stdout directly inside an Ink app bypasses its renderer, so the next frame erases or duplicates lines.",
+      "fix": "Render the text (use <Static> for append-only output) or use the write function from useStdout(), which Ink coordinates with the frame.",
+      "see": "frameworks.md",
+      "examples": {
+        "path": "src/ui/App.tsx",
+        "bad": "import { Box, Text } from 'ink';\nexport function onDone(msg: string) {\n  process.stdout.write(msg + '\\n');\n}",
+        "good": "import { Box, Text, useStdout } from 'ink';\nexport function useDone() {\n  const { write } = useStdout();\n  return (msg: string) => write(msg + '\\n');\n}"
+      }
+    },
+    {
+      "id": "tui-pad-by-char-count",
+      "severity": "low",
+      "files": "\\.(m?[jt]sx?|py)$",
+      "when": "from\\s+['\"]ink['\"]|from textual|import curses|from rich",
+      "match": "\\b(?!String\\b)[A-Za-z_]\\w*\\.pad(?:End|Start)\\(\\s*\\w+\\s*(?:,\\s*['\"] ['\"]\\s*)?\\)|\\b(?!str\\b)[A-Za-z_]\\w*\\.(?:ljust|rjust)\\(\\s*\\w+\\s*\\)",
+      "unless": "string-width|stringWidth|widest-line|cli-truncate|cell_len|wcswidth|wcwidth|set_cell_size",
+      "message": "Columns padded by character count: emoji, CJK and combining marks have other display widths, so tables and borders misalign.",
+      "fix": "Measure and pad by cell width (string-width in JS, rich.cells.cell_len or wcwidth in Python) or let the toolkit lay out columns.",
+      "see": "terminal-protocols.md",
+      "examples": {
+        "path": "src/ui/Table.tsx",
+        "bad": "import { Text } from 'ink';\nconst row = (name: string, qty: string) => <Text>{name.padEnd(20)}{qty}</Text>;",
+        "good": "import { Text } from 'ink';\nimport stringWidth from 'string-width';\nconst pad = (s: string, w: number) => s + ' '.repeat(Math.max(0, w - stringWidth(s)));\nconst row = (name: string, qty: string) => <Text>{pad(name, 20)}{qty}</Text>;"
+      }
+    },
+    {
+      "id": "bubbletea-v2-with-v1-components",
+      "severity": "medium",
+      "files": "\\.go$",
+      "match": "\"github\\.com/charmbracelet/(bubbles|lipgloss|bubbletea)(/[\\w/]+)?\"",
+      "when": "\"charm\\.land/bubbletea/v2\"",
+      "message": "v1 Charm module next to Bubble Tea v2: v1 Bubbles/Lip Gloss use v1 key and message types, so components stop getting keys or fail to build.",
+      "fix": "Use the v2 paths together: charm.land/bubbletea/v2, charm.land/bubbles/v2, charm.land/lipgloss/v2; migrate the whole program at once.",
+      "see": "frameworks.md",
+      "examples": {
+        "path": "internal/ui/model.go",
+        "bad": "import (\n\ttea \"charm.land/bubbletea/v2\"\n\t\"github.com/charmbracelet/bubbles/list\"\n)",
+        "good": "import (\n\ttea \"charm.land/bubbletea/v2\"\n\t\"charm.land/bubbles/v2/list\"\n)"
+      }
+    }
+  ]
+}

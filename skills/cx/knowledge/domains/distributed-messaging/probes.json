@@ -1,0 +1,197 @@
+{
+  "domain": "distributed-messaging",
+  "probes": [
+    {
+      "id": "amqp-auto-ack",
+      "severity": "high",
+      "files": "\\.(m?[jt]s|py|go|java|kt|cs)$",
+      "when": "amqplib|amqp|pika|aio_pika|rabbit",
+      "flags": "i",
+      "match": "\\b(?:consume|basic_consume|basicConsume|Consumer)\\((?:[^()]|\\([^()]{0,80}\\)){0,300}?(?:\\bnoAck\\s*:\\s*true\\b|\\bauto_ack\\s*=\\s*True\\b|\\bautoAck\\s*:\\s*true\\b|\\bno_ack\\s*=\\s*True\\b)",
+      "unless": "exclusive\\s*[=:]\\s*(?:True|true)|reply[_-]?to|amq\\.rabbitmq\\.reply-to|callback_queue",
+      "message": "Consumer uses automatic ack: the broker forgets the message on delivery, so a crash or error mid-handler loses it for good.",
+      "fix": "Consume with manual ack (noAck: false / auto_ack=False) and ack only after the effect is committed; reject to a DLX on permanent failure.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/workers/billing.ts",
+        "bad": "import amqp from 'amqplib';\nawait ch.consume('billing', (m) => handle(m), { noAck: true });",
+        "good": "import amqp from 'amqplib';\nawait ch.consume('billing', async (m) => { await handle(m); ch.ack(m); }, { noAck: false });"
+      }
+    },
+    {
+      "id": "amqp-nack-requeue-loop",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s|py)$",
+      "when": "amqplib|amqp|pika|aio_pika|rabbit",
+      "flags": "i",
+      "match": "\\.nack\\(\\s*\\w+\\s*\\)|\\.nack\\(\\s*\\w+\\s*,\\s*(?:false|true)\\s*,\\s*true\\s*\\)|basic_nack\\([^)]{0,120}requeue\\s*=\\s*True|\\.nack\\(\\s*requeue\\s*=\\s*True",
+      "unless": "x-death|attempts?\\s*[<>]=?|retry_count|retryCount",
+      "message": "nack with requeue and no app-side attempt cap: a poison message loops; on RabbitMQ 4.3+ nack-requeue no longer counts toward the quorum delivery-limit.",
+      "fix": "Reject without requeue to a DLX (retry via delayed/TTL queue, cap on x-death count), or use basic.reject so 4.3+ delivery-limit applies; never bare nack-requeue.",
+      "see": "broker-semantics.md",
+      "examples": {
+        "path": "src/consumer.ts",
+        "bad": "import amqp from 'amqplib';\ntry { await handle(m); ch.ack(m); } catch (e) { ch.nack(m); }",
+        "good": "import amqp from 'amqplib';\ntry { await handle(m); ch.ack(m); } catch (e) {\n  ch.reject(m, false); // to the DLX; retry queue with TTL routes back, x-death caps attempts\n}"
+      }
+    },
+    {
+      "id": "sqs-lambda-no-partial-batch",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s|py)$",
+      "when": "SQSEvent|SQSHandler|aws:sqs|aws-lambda|lambda_handler",
+      "match": "for\\s*\\(\\s*(?:const|let)\\s+\\w+\\s+of\\s+event\\.Records\\s*\\)|event\\.Records\\.(?:map|forEach)\\(|for\\s+\\w+\\s+in\\s+event\\[\\s*['\"]Records['\"]\\s*\\]",
+      "unless": "batchItemFailures|ReportBatchItemFailures",
+      "message": "SQS batch handler without a partial batch response: one failing record makes Lambda retry the whole batch, re-running the records that already succeeded.",
+      "fix": "Enable ReportBatchItemFailures on the event source mapping and return { batchItemFailures: [{ itemIdentifier: messageId }] } for failed records only.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "functions/orders/handler.ts",
+        "bad": "export const handler: SQSHandler = async (event) => {\n  for (const r of event.Records) await process(JSON.parse(r.body));\n};",
+        "good": "export const handler: SQSHandler = async (event) => {\n  const batchItemFailures = [];\n  for (const r of event.Records) { try { await process(JSON.parse(r.body)); } catch { batchItemFailures.push({ itemIdentifier: r.messageId }); } }\n  return { batchItemFailures };\n};"
+      }
+    },
+    {
+      "id": "dual-write-publish",
+      "severity": "high",
+      "files": "\\.(m?[jt]s|py)$",
+      "when": "producer|publish|SendMessage|send_message|basic_publish|xadd|kafka|amqp|nats",
+      "flags": "i",
+      "match": "(?:\\.save\\(|\\.insert\\(|\\.insertOne\\(|\\.create\\(|INSERT INTO|session\\.commit\\(\\))[^\\n]{0,160}\\n(?:[^\\n]{0,160}\\n){0,6}[^\\n]{0,160}?(?:producer\\.send\\(|(?<![pP]ub[sS]ub)\\.publish\\(|SendMessageCommand|\\.send_message\\(|basic_publish\\(|\\.xadd\\(|js\\.publish\\()",
+      "unless": "outbox|Outbox|OUTBOX|graphql-subscriptions|@Subscription\\(",
+      "message": "DB write and broker publish are two separate steps: if the second fails (or the process dies between them) the event is lost or describes a rolled-back change.",
+      "fix": "Write an outbox row in the same transaction as the state change and let a relay (poller with FOR UPDATE SKIP LOCKED or CDC) publish it.",
+      "see": "consumer-patterns.md",
+      "examples": {
+        "path": "src/orders/service.ts",
+        "bad": "await orderRepo.save(order);\nawait producer.send({ topic: 'orders', messages: [{ key: order.id, value: JSON.stringify(evt) }] });",
+        "good": "await db.transaction(async (tx) => {\n  await tx.orders.save(order);\n  await tx.outbox.insert({ id: evt.id, type: 'order.created', payload: evt });\n});"
+      }
+    },
+    {
+      "id": "librdkafka-producer-not-idempotent",
+      "severity": "medium",
+      "files": "^(?!.*(?:^|/)(?:bench|benchmarks?|perf|performance)/).*\\.(py|m?[jt]s|go)$",
+      "when": "confluent_kafka|confluent-kafka|@confluentinc/kafka-javascript|confluentinc/confluent-kafka-go",
+      "match": "\\b(?:Serializing)?Producer\\(\\s*\\{|\\bkafka\\.NewProducer\\(|\\.producer\\(\\s*\\{",
+      "unless": "enable\\.idempotence|idempotent\\s*:\\s*true|transactional\\.id|transactionalId",
+      "message": "librdkafka producer without enable.idempotence (its default is false, unlike Java's true): retries after a timeout duplicate and reorder messages.",
+      "fix": "Set 'enable.idempotence': True (KafkaJS-compat block: idempotent: true); it forces acks=all and safe in-flight limits, keeping per-partition order on retry.",
+      "see": "kafka-clients-and-share-groups.md",
+      "examples": {
+        "path": "events/producer.py",
+        "bad": "from confluent_kafka import Producer\np = Producer({'bootstrap.servers': BROKERS})\n",
+        "good": "from confluent_kafka import Producer\np = Producer({'bootstrap.servers': BROKERS, 'enable.idempotence': True})\n"
+      }
+    },
+    {
+      "id": "redis-xadd-unbounded",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s|py|go|rb|java)$",
+      "flags": "i",
+      "match": "\\.xadd\\(|['\"`]XADD\\b|^\\s*XADD\\s|\\.XAdd\\(",
+      "unless": "maxlen|MAXLEN|minid|MINID|xtrim|XTRIM|MaxLen|MinID",
+      "message": "Stream entries are appended with no MAXLEN/MINID and never trimmed: Redis memory grows until eviction or OOM.",
+      "fix": "Trim on write (XADD key MAXLEN ~ N, or MINID for time-based retention) or run XTRIM on a schedule; size N from throughput x retention.",
+      "see": "broker-semantics.md",
+      "examples": {
+        "path": "worker/events.py",
+        "bad": "r.xadd('events', {'type': 'order.paid', 'id': oid})",
+        "good": "r.xadd('events', {'type': 'order.paid', 'id': oid}, maxlen=100_000, approximate=True)"
+      }
+    },
+    {
+      "id": "redis-group-no-reclaim",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s|py|go|rb|java)$",
+      "flags": "i",
+      "match": "\\.xreadgroup\\(|\\bXREADGROUP\\b|\\.XReadGroup\\(",
+      "unless": "xautoclaim|xclaim|xpending|XAutoClaim|XClaim|XPending",
+      "message": "Consumer group reads but never reclaims pending entries: messages held by a crashed consumer stay in the PEL forever and are never processed.",
+      "fix": "Run an XAUTOCLAIM sweeper (min-idle above handler p99), read your own pending ('0') on startup, and dead-letter entries delivered more than N times.",
+      "see": "broker-semantics.md",
+      "examples": {
+        "path": "worker/consume.ts",
+        "bad": "const res = await redis.xreadgroup('GROUP', 'g', name, 'COUNT', 10, 'BLOCK', 5000, 'STREAMS', 'events', '>');",
+        "good": "const res = await redis.xreadgroup('GROUP', 'g', name, 'COUNT', 10, 'BLOCK', 5000, 'STREAMS', 'events', '>');\nsetInterval(() => redis.xautoclaim('events', 'g', name, 60000, '0-0', 'COUNT', 50), 30000);"
+      }
+    },
+    {
+      "id": "nats-consumer-unbounded-redelivery",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s|py|go)$",
+      "when": "nats|jetstream|JetStream",
+      "match": "consumers\\.add\\(|\\.add_consumer\\(|\\.AddConsumer\\(|\\.CreateOrUpdateConsumer\\(|\\.CreateConsumer\\(",
+      "unless": "max_deliver|maxDeliver|MaxDeliver",
+      "message": "JetStream consumer created without max_deliver (default -1, unlimited): a poison message is redelivered forever and there is no built-in DLQ.",
+      "fix": "Set max_deliver (and backoff), ack_wait above handler p99, and handle the MAX_DELIVERIES advisory by copying the message to a DLQ stream.",
+      "see": "broker-semantics.md",
+      "examples": {
+        "path": "src/nats/setup.ts",
+        "bad": "import { jetstreamManager } from '@nats-io/jetstream';\nawait jsm.consumers.add('ORDERS', { durable_name: 'billing', ack_policy: AckPolicy.Explicit });",
+        "good": "import { jetstreamManager } from '@nats-io/jetstream';\nawait jsm.consumers.add('ORDERS', { durable_name: 'billing', ack_policy: AckPolicy.Explicit, max_deliver: 8, ack_wait: nanos(60_000) });"
+      }
+    },
+    {
+      "id": "sqs-short-polling",
+      "severity": "low",
+      "files": "\\.(m?[jt]s|py)$",
+      "match": "new\\s+ReceiveMessageCommand\\(|\\.receive_message\\(|\\.receiveMessage\\(",
+      "unless": "WaitTimeSeconds|waitTimeSeconds|wait_time_seconds|ReceiveMessageWaitTimeSeconds",
+      "message": "SQS polled without WaitTimeSeconds: short polling returns empty responses you still pay for and can miss messages on sparse queues.",
+      "fix": "Use long polling: WaitTimeSeconds 20 on ReceiveMessage (or ReceiveMessageWaitTimeSeconds on the queue), MaxNumberOfMessages up to 10.",
+      "see": "broker-semantics.md",
+      "examples": {
+        "path": "worker/poll.ts",
+        "bad": "const out = await sqs.send(new ReceiveMessageCommand({ QueueUrl: url, MaxNumberOfMessages: 10 }));",
+        "good": "const out = await sqs.send(new ReceiveMessageCommand({ QueueUrl: url, MaxNumberOfMessages: 10, WaitTimeSeconds: 20 }));"
+      }
+    },
+    {
+      "id": "kafka-producer-weak-durability",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s|py|java|kt|go|properties|ya?ml)$",
+      "flags": "i",
+      "when": "kafka|producer",
+      "match": "(enable[._]idempotence|enableIdempotence)['\"]?\\s*[=:,]\\s*['\"]?false\\b|\\backs['\"]?\\s*[=:,]\\s*['\"]?[01]['\"]?\\s*[,})\\n]|ACKS_CONFIG\\s*,\\s*\"[01]\"",
+      "message": "Kafka producer with acks 0/1 or idempotence off: a leader failover loses acknowledged writes and retries can duplicate or reorder records.",
+      "fix": "Keep acks=all and enable.idempotence=true (client defaults since Kafka 3.0) with replication factor 3 and min.insync.replicas=2 on the topic.",
+      "see": "kafka-clients-and-share-groups.md",
+      "examples": {
+        "path": "src/events/producer.py",
+        "bad": "from confluent_kafka import Producer\np = Producer({'bootstrap.servers': BROKERS, 'acks': 1, 'enable.idempotence': False})",
+        "good": "from confluent_kafka import Producer\np = Producer({'bootstrap.servers': BROKERS, 'acks': 'all', 'enable.idempotence': True})"
+      }
+    },
+    {
+      "id": "rabbitmq-classic-mirroring",
+      "severity": "medium",
+      "files": "\\.(json|ya?ml|conf|sh|m?[jt]s|py|tf)$",
+      "match": "['\"]?ha-mode['\"]?\\s*[:=]|x-ha-policy|['\"]?ha-sync-mode['\"]?\\s*[:=]",
+      "message": "Classic queue mirroring (ha-mode policies) was removed in RabbitMQ 4.0: the policy has no effect and the queue has no replica.",
+      "fix": "Declare quorum queues (x-queue-type: quorum) or streams and migrate following RabbitMQ's mirrored-classic-to-quorum guide.",
+      "see": "broker-semantics.md",
+      "examples": {
+        "path": "rabbitmq/definitions.json",
+        "bad": "{\"policies\": [{\"name\": \"ha-all\", \"pattern\": \".*\", \"definition\": {\"ha-mode\": \"all\", \"ha-sync-mode\": \"automatic\"}}]}",
+        "good": "{\"queues\": [{\"name\": \"billing\", \"vhost\": \"/\", \"durable\": true, \"arguments\": {\"x-queue-type\": \"quorum\"}}]}"
+      }
+    },
+    {
+      "id": "bullmq-jobs-kept-forever",
+      "severity": "low",
+      "files": "\\.(m?[jt]s)$",
+      "when": "bullmq",
+      "match": "^(?![ \\t]*(?:\\*|//|/\\*))[^\\n]{0,200}?\\bnew\\s+Queue\\s*(<[^>\\n]{0,80}>)?\\(\\s*['\"][^'\"\\n]{1,80}['\"]\\s*(,\\s*\\{[^}]{0,300}\\})?\\s*\\)",
+      "unless": "removeOnComplete|defaultJobOptions",
+      "message": "BullMQ queue keeps every completed and failed job by default: Redis memory grows with each job until eviction or OOM takes the queue down.",
+      "fix": "Set defaultJobOptions: { removeOnComplete: { count: 1000 }, removeOnFail: { age: 7 * 24 * 3600 } } on the Queue, or per add().",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/queues/email.ts",
+        "bad": "import { Queue } from 'bullmq';\nexport const emailQueue = new Queue('email', { connection });",
+        "good": "import { Queue } from 'bullmq';\nexport const emailQueue = new Queue('email', { connection, defaultJobOptions: { removeOnComplete: { count: 1000 }, removeOnFail: { age: 604800 } } });"
+      }
+    }
+  ]
+}

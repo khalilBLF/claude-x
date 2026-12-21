@@ -1,0 +1,179 @@
+{
+  "domain": "device-management-parental",
+  "probes": [
+    {
+      "id": "android-hidden-launcher-icon",
+      "severity": "high",
+      "files": "\\.(kt|java)$",
+      "when": "launcher|alias|hide_?icon",
+      "flags": "i",
+      "match": "setComponentEnabledSetting\\([\\s\\S]{0,200}?COMPONENT_ENABLED_STATE_DISABLED",
+      "message": "App disables its launcher component to hide its icon: a stalkerware hallmark, banned by Google Play and covert toward the monitored person.",
+      "fix": "Keep the app visible with an honest name; get tamper resistance from Family Link, device owner uninstall blocking or OS supervision instead.",
+      "see": "ethics-consent-law.md",
+      "examples": {
+        "path": "app/src/main/java/com/kidguard/Setup.kt",
+        "bad": "val alias = ComponentName(this, \"com.kidguard.LauncherAlias\")\npackageManager.setComponentEnabledSetting(alias, PackageManager.COMPONENT_ENABLED_STATE_DISABLED, PackageManager.DONT_KILL_APP)",
+        "good": "val alias = ComponentName(this, \"com.kidguard.LauncherAlias\")\npackageManager.setComponentEnabledSetting(alias, PackageManager.COMPONENT_ENABLED_STATE_ENABLED, PackageManager.DONT_KILL_APP)"
+      }
+    },
+    {
+      "id": "accessibility-text-exfiltration",
+      "severity": "high",
+      "files": "\\.(kt|java)$",
+      "when": "AccessibilityService",
+      "flags": "i",
+      "match": "TYPE_VIEW_TEXT_CHANGED[\\s\\S]{0,600}?(upload|send|post|enqueue|retrofit|okhttp|httpurlconnection|firestore|firebase)",
+      "message": "Accessibility service captures typed text and ships it off the device: a keylogger, whatever the app calls itself.",
+      "fix": "Remove text capture; use the platform's screen-time and filtering features (usage stats, DNS filter, Family Link) and disclose every monitored item.",
+      "see": "ethics-consent-law.md",
+      "examples": {
+        "path": "app/src/main/java/com/kidguard/Watcher.kt",
+        "bad": "class Watcher : AccessibilityService() {\n  override fun onAccessibilityEvent(e: AccessibilityEvent) {\n    if (e.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED) api.upload(e.text.toString())\n  }\n}",
+        "good": "class Watcher : AccessibilityService() {\n  override fun onAccessibilityEvent(e: AccessibilityEvent) {\n    if (e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) usage.markForeground(e.packageName)\n  }\n}"
+      }
+    },
+    {
+      "id": "notification-content-exfiltration",
+      "severity": "high",
+      "files": "\\.(kt|java)$",
+      "when": "NotificationListenerService",
+      "flags": "i",
+      "match": "(EXTRA_TEXT|EXTRA_BIG_TEXT|EXTRA_MESSAGES)[\\s\\S]{0,600}?(upload|send|post|enqueue|retrofit|okhttp|firestore|firebase)",
+      "message": "Notification listener reads message text from other apps and sends it to a server: covert interception of private conversations.",
+      "fix": "Do not read or transmit notification content; if a feature truly needs notification access, keep it on-device, minimal and disclosed.",
+      "see": "ethics-consent-law.md",
+      "examples": {
+        "path": "app/src/main/java/com/kidguard/Notifs.kt",
+        "bad": "class Notifs : NotificationListenerService() {\n  override fun onNotificationPosted(sbn: StatusBarNotification) {\n    val t = sbn.notification.extras.getCharSequence(Notification.EXTRA_TEXT)\n    api.send(sbn.packageName, t)\n  }\n}",
+        "good": "class Notifs : NotificationListenerService() {\n  override fun onNotificationPosted(sbn: StatusBarNotification) {\n    counter.increment(sbn.packageName)\n  }\n}"
+      }
+    },
+    {
+      "id": "sms-calllog-read-in-monitor",
+      "severity": "high",
+      "files": "\\.(kt|java)$",
+      "when": "monitor|parent|child|kid|track|spy",
+      "flags": "i",
+      "match": "content:\\/\\/sms|Telephony\\.Sms\\.(Inbox\\.)?CONTENT_URI|CallLog\\.Calls\\.CONTENT_URI",
+      "message": "Monitoring app reads SMS or call logs: restricted by Google Play to default handlers and, done silently, it is interception of someone's communications.",
+      "fix": "Drop SMS/call-log access; use Family Link, app approval and contact-level controls provided by the OS instead of reading content.",
+      "see": "platform-controls.md",
+      "examples": {
+        "path": "app/src/main/java/com/kidguard/Collector.kt",
+        "bad": "// child monitor\nval c = contentResolver.query(Uri.parse(\"content://sms/inbox\"), null, null, null, null)",
+        "good": "// child monitor\nval stats = usageStatsManager.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, start, end)"
+      }
+    },
+    {
+      "id": "covert-microphone-recording",
+      "severity": "high",
+      "files": "\\.(kt|java)$",
+      "when": ":\\s*Service\\(\\)|extends\\s+Service\\b|AccessibilityService|extends\\s+BroadcastReceiver|:\\s*BroadcastReceiver\\(\\)|onCallStateChanged|PHONE_STATE|CallRecord",
+      "match": "setAudioSource\\(\\s*MediaRecorder\\.AudioSource\\.(MIC|DEFAULT|VOICE_\\w+)",
+      "unless": "startForeground",
+      "message": "Background service records the microphone without a foreground notification: ambient eavesdropping, illegal in many places and blocked by modern Android.",
+      "fix": "Remove ambient recording; any legitimate recording runs in a visible foreground service started by the user, with consent.",
+      "see": "ethics-consent-law.md",
+      "examples": {
+        "path": "app/src/main/java/com/kidguard/Ambient.kt",
+        "bad": "class Ambient : Service() {\n  fun start() { recorder.setAudioSource(MediaRecorder.AudioSource.MIC) }\n}",
+        "good": "class Ambient : Service() {\n  fun start() { checkIn.sendStatus() }\n}"
+      }
+    },
+    {
+      "id": "background-location-no-notification",
+      "severity": "medium",
+      "files": "\\.(kt|java)$",
+      "when": ":\\s*Service\\(\\)|extends\\s+Service\\b",
+      "match": "requestLocationUpdates\\(",
+      "unless": "startForeground",
+      "message": "Service tracks location without a foreground notification: the tracked person cannot see it, and Android throttles or kills it anyway.",
+      "fix": "Prefer platform family location sharing; otherwise run a foreground service of type location with a visible notification and short retention.",
+      "see": "platform-controls.md",
+      "examples": {
+        "path": "app/src/main/java/com/kidguard/Tracker.kt",
+        "bad": "class Tracker : Service() {\n  override fun onCreate() { client.requestLocationUpdates(req, cb, Looper.getMainLooper()) }\n}",
+        "good": "class Tracker : Service() {\n  override fun onCreate() {\n    startForeground(1, visibleNotification())\n    client.requestLocationUpdates(req, cb, Looper.getMainLooper())\n  }\n}"
+      }
+    },
+    {
+      "id": "ios-individual-auth-for-child",
+      "severity": "medium",
+      "files": "\\.swift$",
+      "when": "child|parent|kid",
+      "flags": "i",
+      "match": "requestAuthorization\\(\\s*for:\\s*\\.individual\\s*\\)",
+      "message": "Parental app authorizes Family Controls as .individual: the child is treated as the device owner and can revoke it or delete the app.",
+      "fix": "Use requestAuthorization(for: .child) so a parent in the same Family Sharing group approves; keep .individual for self-control apps.",
+      "see": "platform-controls.md",
+      "examples": {
+        "path": "KidTime/Setup/AuthView.swift",
+        "bad": "// parent sets up the child's iPhone\ntry await AuthorizationCenter.shared.requestAuthorization(for: .individual)",
+        "good": "// parent sets up the child's iPhone\ntry await AuthorizationCenter.shared.requestAuthorization(for: .child)"
+      }
+    },
+    {
+      "id": "dns-filter-without-bypass-signals",
+      "severity": "low",
+      "files": "\\.conf$",
+      "when": "^address=\\/",
+      "match": "^address=\\/[^\\/\\n]+\\/(0\\.0\\.0\\.0|127\\.0\\.0\\.1|::)?\\s*$",
+      "unless": "use-application-dns\\.net",
+      "message": "dnsmasq blocklist without the Firefox DoH canary: browsers on default DoH skip this filter entirely, so blocks only look effective.",
+      "fix": "Add address=/use-application-dns.net/ (NXDOMAIN) and, on kids networks, address=/mask.icloud.com/ and address=/mask-h2.icloud.com/; also redirect port 53 and block 853.",
+      "see": "dns-network-filtering.md",
+      "examples": {
+        "path": "etc/dnsmasq.d/family.conf",
+        "bad": "address=/adult.example/0.0.0.0\naddress=/casino.example/0.0.0.0",
+        "good": "address=/use-application-dns.net/\naddress=/mask.icloud.com/\naddress=/adult.example/0.0.0.0\naddress=/casino.example/0.0.0.0"
+      }
+    },
+    {
+      "id": "mobileconfig-plaintext-password",
+      "severity": "high",
+      "files": "\\.mobileconfig$",
+      "match": "<key>\\s*Password\\s*<\\/key>\\s*<string>[^<\\n]{1,200}<\\/string>",
+      "message": "Configuration profile embeds a password in plain text: anyone who gets the .mobileconfig (email, repo, download link) gets the credential.",
+      "fix": "Leave the password out so the device prompts, use certificate-based auth or deliver credentials through MDM at install time; rotate any committed password.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "profiles/school-wifi.mobileconfig",
+        "bad": "<dict>\n<key>SSID_STR</key>\n<string>School</string>\n<key>Password</key>\n<string>example-not-real</string>\n</dict>",
+        "good": "<dict>\n<key>SSID_STR</key>\n<string>School</string>\n<key>EncryptionType</key>\n<string>WPA2</string>\n</dict>"
+      }
+    },
+    {
+      "id": "android-monitoring-tool-flag-missing",
+      "severity": "medium",
+      "files": "(^|/)AndroidManifest\\.xml$",
+      "when": "parent|child|kid|family|famil|monitor|guard|safe|control",
+      "match": "android\\.permission\\.(?:PACKAGE_USAGE_STATS|ACCESS_BACKGROUND_LOCATION|READ_SMS|READ_CALL_LOG|BIND_ACCESSIBILITY_SERVICE|BIND_NOTIFICATION_LISTENER_SERVICE|BIND_DEVICE_ADMIN)\\b",
+      "unless": "isMonitoringTool",
+      "message": "Monitoring-capable app lacks the isMonitoringTool manifest flag: Google Play requires it for parental/enterprise monitoring apps and removes apps without it.",
+      "fix": "Add <meta-data android:name=\"isMonitoringTool\" android:value=\"child_monitoring\" /> (or enterprise_management), disclose monitoring in the listing, show a persistent notification and a distinct icon.",
+      "see": "platform-controls.md",
+      "examples": {
+        "path": "app/src/main/AndroidManifest.xml",
+        "bad": "<manifest package=\"org.example.familyguard\">\n  <uses-permission android:name=\"android.permission.PACKAGE_USAGE_STATS\" />\n  <application android:label=\"Family Guard\" />\n</manifest>",
+        "good": "<manifest package=\"org.example.familyguard\">\n  <uses-permission android:name=\"android.permission.PACKAGE_USAGE_STATS\" />\n  <application android:label=\"Family Guard\">\n    <meta-data android:name=\"isMonitoringTool\" android:value=\"child_monitoring\" />\n  </application>\n</manifest>"
+      }
+    },
+    {
+      "id": "monitoring-app-hidden-from-recents",
+      "severity": "high",
+      "files": "(^|/)AndroidManifest\\.xml$",
+      "when": "PACKAGE_USAGE_STATS|ACCESS_BACKGROUND_LOCATION|READ_SMS|READ_CALL_LOG|BIND_ACCESSIBILITY_SERVICE|BIND_NOTIFICATION_LISTENER_SERVICE|RECORD_AUDIO",
+      "match": "android:excludeFromRecents\\s*=\\s*\"true\"|android:noHistory\\s*=\\s*\"true\"[^>]{0,300}android:excludeFromRecents",
+      "message": "Monitoring-capable app hides an activity from Recents: a concealment pattern of stalkerware that Play policy forbids and Play Protect flags.",
+      "fix": "Keep every screen of a monitoring app visible in Recents and the launcher; transparency (persistent notification, distinct icon, status screen) is a policy requirement, not an option.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "app/src/main/AndroidManifest.xml",
+        "bad": "<uses-permission android:name=\"android.permission.ACCESS_BACKGROUND_LOCATION\" />\n<activity android:name=\".MainActivity\" android:excludeFromRecents=\"true\" />",
+        "good": "<uses-permission android:name=\"android.permission.ACCESS_BACKGROUND_LOCATION\" />\n<activity android:name=\".MainActivity\" android:exported=\"true\" />"
+      },
+      "unless": "android\\.intent\\.category\\.HOME"
+    }
+  ]
+}

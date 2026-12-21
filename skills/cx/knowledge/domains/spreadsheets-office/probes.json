@@ -1,0 +1,188 @@
+{
+  "domain": "spreadsheets-office",
+  "probes": [
+    {
+      "id": "openpyxl-save-after-data-only",
+      "severity": "high",
+      "files": "\\.py$",
+      "match": "(\\w+)\\s*=\\s*(openpyxl\\.)?load_workbook\\([^)]{0,200}data_only\\s*=\\s*True[^)]{0,100}\\)[\\s\\S]{0,1500}?\\b\\1\\.save\\(",
+      "message": "Workbook opened with data_only=True is saved back: every formula is replaced by its cached value (or emptied), destroying the workbook's logic.",
+      "fix": "Load twice: one data_only=True copy only for reading values, one normal load_workbook() for edits, and save only the normal one.",
+      "see": "python-excel.md",
+      "examples": {
+        "path": "scripts/update_prices.py",
+        "bad": "wb = load_workbook('prices.xlsx', data_only=True)\nws = wb['Prices']\nws['C2'] = ws['B2'].value * 1.19\nwb.save('prices.xlsx')",
+        "good": "values = load_workbook('prices.xlsx', data_only=True)['Prices']\nwb = load_workbook('prices.xlsx')\nwb['Prices']['C2'] = values['B2'].value * 1.19\nwb.save('prices.xlsx')"
+      }
+    },
+    {
+      "id": "csv-for-excel-without-bom",
+      "severity": "medium",
+      "files": "\\.(py|m?[jt]sx?|vue|svelte)$",
+      "when": "excel|Excel|EXCEL|xlsx|text/csv",
+      "match": "to_csv\\([^)]{0,300}encoding\\s*=\\s*['\"]utf-?8['\"]|open\\([^)\\n]{0,120}\\.csv['\"][^)\\n]{0,120}encoding\\s*=\\s*['\"]utf-?8['\"]|new\\s+Blob\\(\\s*\\[[^\\]]{0,200}\\]\\s*,\\s*\\{\\s*type\\s*:\\s*['\"]text/csv",
+      "message": "CSV for Excel users as UTF-8 without BOM (Python to_csv/open, JS Blob download): Excel uses the legacy code page and Arabic/French text turns to mojibake.",
+      "fix": "Python: encoding='utf-8-sig'; JS: new Blob(['\\uFEFF' + csv], { type: 'text/csv;charset=utf-8' }); use the users' separator, or export .xlsx instead.",
+      "see": "csv-locales-arabic.md",
+      "examples": {
+        "path": "app/exports/orders.py",
+        "bad": "# opened by staff in Excel\ndf.to_csv(path, index=False, encoding='utf-8')",
+        "good": "# opened by staff in Excel\ndf.to_csv(path, index=False, encoding='utf-8-sig', sep=';')"
+      },
+      "unless": "uFEFF|ufeff|\\\\xEF\\\\xBB\\\\xBF|\\bBOM\\b"
+    },
+    {
+      "id": "sheetjs-npm-vulnerable",
+      "severity": "high",
+      "files": "(^|/)package\\.json$",
+      "tests": true,
+      "match": "\"xlsx\"\\s*:\\s*\"([~^>=]{0,2}0\\.(1\\d|20\\.[01])\\b|\\*|latest)",
+      "message": "SheetJS from the npm registry (stuck at 0.18.5) is vulnerable (CVE-2024-22363 ReDoS, prototype pollution) when parsing uploaded files.",
+      "fix": "Install 0.20.2 or newer from the SheetJS CDN tarball (https://cdn.sheetjs.com/), or use ExcelJS; cap upload size and parse in a worker.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "package.json",
+        "bad": "{ \"dependencies\": { \"xlsx\": \"^0.18.5\" } }",
+        "good": "{ \"dependencies\": { \"xlsx\": \"https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz\" } }"
+      }
+    },
+    {
+      "id": "csv-writer-open-without-newline",
+      "severity": "medium",
+      "files": "\\.py$",
+      "when": "csv\\.writer|csv\\.DictWriter",
+      "match": "open\\([^)\\n]{0,200}['\"][wa]t?\\+?['\"][^)\\n]{0,200}\\)",
+      "unless": "newline\\s*=",
+      "message": "File for csv.writer opened without newline='': on Windows every row ends in \\r\\r\\n and Excel shows a blank line between rows.",
+      "fix": "Open with newline='' (and encoding='utf-8-sig' for Excel users): open(path, 'w', newline='', encoding='utf-8-sig').",
+      "see": "csv-locales-arabic.md",
+      "examples": {
+        "path": "tools/export_customers.py",
+        "bad": "with open(path, 'w', encoding='utf-8-sig') as f:\n    w = csv.writer(f)",
+        "good": "with open(path, 'w', newline='', encoding='utf-8-sig') as f:\n    w = csv.writer(f)"
+      }
+    },
+    {
+      "id": "apps-script-per-cell-loop",
+      "severity": "medium",
+      "files": "\\.(gs|m?[jt]s)$",
+      "when": "SpreadsheetApp",
+      "match": "(for\\s*\\([^)]{0,120}\\)|\\.forEach\\(\\s*\\(?[\\w\\s,]{0,40}\\)?\\s*=>)\\s*\\{(?:[^}$]|\\$(?!\\{)|\\$\\{[^}]{0,40}\\}){0,400}?(\\.getRange\\([^)]{0,80}\\)\\.(setValue|getValue|setFormula|setBackground)\\(|\\.appendRow\\()",
+      "message": "Apps Script reads or writes one cell per loop iteration: each call is a round trip, so the script hits the 6-minute limit on a few thousand rows.",
+      "fix": "Read the whole range once with getValues(), build a 2D array in JS, and write it back once with setValues().",
+      "see": "apps-script-officejs.md",
+      "examples": {
+        "path": "src/Code.gs",
+        "bad": "const sh = SpreadsheetApp.getActiveSheet();\nfor (let r = 2; r <= last; r++) {\n  const v = sh.getRange(r, 2).getValue();\n  sh.getRange(r, 3).setValue(v * 1.19);\n}",
+        "good": "const sh = SpreadsheetApp.getActiveSheet();\nconst vals = sh.getRange(2, 2, last - 1, 1).getValues();\nsh.getRange(2, 3, vals.length, 1).setValues(vals.map(([v]) => [v * 1.19]));"
+      }
+    },
+    {
+      "id": "officejs-sync-in-loop",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?)$",
+      "when": "Excel\\.run|Word\\.run|PowerPoint\\.run",
+      "match": "(for\\s*\\([^)]{0,120}\\)|while\\s*\\([^)]{0,120}\\))\\s*\\{(?:[^}$]|\\$(?!\\{)|\\$\\{[^}]{0,40}\\}){0,400}?await\\s+(context|ctx)\\.sync\\(\\)",
+      "message": "context.sync() inside a loop: one round trip per item, so the add-in becomes slow (seconds per hundred rows) and can freeze Excel on the web.",
+      "fix": "Queue all reads/writes as proxies (or one 2D array on a block range), then call context.sync() once; chunk only when you hit the 5 MB payload limit.",
+      "see": "apps-script-officejs.md",
+      "examples": {
+        "path": "src/taskpane/fill.ts",
+        "bad": "await Excel.run(async (context) => {\n  for (let i = 0; i < rows.length; i++) {\n    sheet.getRange(`A${i + 2}`).values = [[rows[i]]];\n    await context.sync();\n  }\n});",
+        "good": "await Excel.run(async (context) => {\n  sheet.getRangeByIndexes(1, 0, rows.length, 1).values = rows.map((r) => [r]);\n  await context.sync();\n});"
+      }
+    },
+    {
+      "id": "officejs-load-all-properties",
+      "severity": "low",
+      "files": "\\.(m?[jt]sx?)$",
+      "when": "Excel\\.run|Word\\.run|PowerPoint\\.run",
+      "match": "\\.load\\(\\s*\\)",
+      "message": "load() with no arguments fetches every scalar property of the object: bigger payloads and slower syncs, a common cause of the 5 MB limit on the web.",
+      "fix": "Load only what you read: range.load('values,address') or range.load(['values']).",
+      "see": "apps-script-officejs.md",
+      "examples": {
+        "path": "src/taskpane/read.ts",
+        "bad": "await Excel.run(async (context) => {\n  const r = context.workbook.getSelectedRange();\n  r.load();\n  await context.sync();\n});",
+        "good": "await Excel.run(async (context) => {\n  const r = context.workbook.getSelectedRange();\n  r.load('values,address');\n  await context.sync();\n});"
+      }
+    },
+    {
+      "id": "localized-formula-in-code",
+      "severity": "medium",
+      "files": "\\.(py|m?[jt]sx?|gs|cs|java)$",
+      "match": "['\"]=(SOMME|MOYENNE|SI|RECHERCHEV|NB\\.SI|SOMME\\.SI|ARRONDI|CONCATENER|SIERREUR|SUMME|WENN|SVERWEIS)\\(|['\"]=[A-Z][A-Z0-9.]{1,20}\\([^'\"\\n()]{0,80};",
+      "message": "Formula written with localised function names or ; separators: files store English names and commas, so Excel shows #NAME? or a broken formula.",
+      "fix": "Write formulas in the invariant form (=SUM(A2:A10), =IF(A2>0,1,0)); Excel displays them in the user's language automatically.",
+      "see": "csv-locales-arabic.md",
+      "examples": {
+        "path": "reports/build.py",
+        "bad": "ws['D20'] = '=SOMME(D2;D19)'",
+        "good": "ws['D20'] = '=SUM(D2:D19)'"
+      }
+    },
+    {
+      "id": "id-columns-read-as-numbers",
+      "severity": "medium",
+      "files": "\\.py$",
+      "flags": "i",
+      "when": "phone|telephone|téléphone|postal|zip_?code|barcode|\\bean\\b|iban|\\brib\\b|\\bccp\\b|\\bsku\\b",
+      "match": "\\bread_(excel|csv)\\([^)]{0,300}\\)",
+      "unless": "dtype|converters",
+      "message": "Spreadsheet with phone/postal/barcode/RIB columns read with inferred types: leading zeros vanish and long numbers lose digits silently.",
+      "fix": "Read id columns as text: pd.read_excel(p, dtype={'phone': str, 'sku': str}) (or dtype=str), then validate and normalise them.",
+      "see": "python-excel.md",
+      "examples": {
+        "path": "etl/import_customers.py",
+        "bad": "df = pd.read_excel('customers.xlsx')\ndf['phone'] = df['phone'].map(normalise_phone)",
+        "good": "df = pd.read_excel('customers.xlsx', dtype={'phone': str})\ndf['phone'] = df['phone'].map(normalise_phone)"
+      }
+    },
+    {
+      "id": "xlsxwriter-strings-to-numbers",
+      "severity": "medium",
+      "files": "\\.py$",
+      "match": "['\"]strings_to_numbers['\"]\\s*:\\s*True",
+      "message": "XlsxWriter strings_to_numbers converts every numeric-looking string: phone numbers, RIB and SKUs lose leading zeros and precision.",
+      "fix": "Leave strings_to_numbers off and convert real numeric columns explicitly (write_number); keep id columns with write_string and the '@' format.",
+      "see": "python-excel.md",
+      "examples": {
+        "path": "exports/xlsx.py",
+        "bad": "wb = xlsxwriter.Workbook(path, {'strings_to_numbers': True})",
+        "good": "wb = xlsxwriter.Workbook(path, {'constant_memory': True})"
+      }
+    },
+    {
+      "id": "xlsx-future-function-unprefixed",
+      "severity": "medium",
+      "files": "\\.py$",
+      "when": "openpyxl|xlsxwriter|XlsxWriter",
+      "match": "['\\\"]=[^'\\\"\\n]{0,200}?(?<![_.\\w])(?:XLOOKUP|XMATCH|FILTER|UNIQUE|SORTBY|SORT|SEQUENCE|LET|LAMBDA|IFS|SWITCH|MAXIFS|MINIFS|CONCAT|TEXTJOIN|TEXTSPLIT|TEXTBEFORE|TEXTAFTER|VSTACK|HSTACK|CHOOSECOLS|CHOOSEROWS|TAKE|DROP|TOCOL|TOROW|WRAPROWS|WRAPCOLS|EXPAND|RANDARRAY|GROUPBY|PIVOTBY)\\(",
+      "unless": "use_future_functions|write_dynamic_array_formula|_xlfn\\.",
+      "message": "Excel 2010+ function (XLOOKUP, FILTER, LET, IFS, TEXTJOIN...) written without the _xlfn. prefix: Excel shows #NAME? or an @-wrapped formula.",
+      "fix": "openpyxl: write '=_xlfn.XLOOKUP(...)' (and _xlfn._xlws.FILTER/SORT); XlsxWriter: Workbook(..., {'use_future_functions': True}) or write_dynamic_array_formula for spilling functions.",
+      "see": "python-excel.md",
+      "examples": {
+        "path": "reports/build.py",
+        "bad": "from openpyxl import Workbook\nws['C2'] = '=XLOOKUP(A2,Prices!A:A,Prices!B:B)'",
+        "good": "from openpyxl import Workbook\nws['C2'] = '=_xlfn.XLOOKUP(A2,Prices!A:A,Prices!B:B)'"
+      }
+    },
+    {
+      "id": "gspread-formula-written-raw",
+      "severity": "medium",
+      "files": "\\.py$",
+      "when": "gspread",
+      "match": "\\.(?:update|append_rows?|batch_update)\\([^\\n]{0,200}['\\\"]=[A-Za-z_]",
+      "unless": "USER_ENTERED|user_entered|raw\\s*=\\s*False",
+      "message": "gspread writes RAW by default (update raw=True, append_row RAW): '=SUM(...)' is stored as literal text and never calculates.",
+      "fix": "Pass value_input_option='USER_ENTERED' (gspread ValueInputOption.user_entered) or raw=False for cells holding formulas; keep RAW for ids and free text.",
+      "see": "apps-script-officejs.md",
+      "examples": {
+        "path": "sync/sheet.py",
+        "bad": "import gspread\nws.update([['Total', '=SUM(B2:B99)']], 'A100')",
+        "good": "import gspread\nws.update([['Total', '=SUM(B2:B99)']], 'A100', value_input_option='USER_ENTERED')"
+      }
+    }
+  ]
+}

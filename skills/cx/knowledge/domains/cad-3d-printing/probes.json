@@ -1,0 +1,182 @@
+{
+  "domain": "cad-3d-printing",
+  "probes": [
+    {
+      "id": "marlin-thermal-protection-off",
+      "severity": "high",
+      "files": "(^|/)Configuration(_adv)?\\.h$",
+      "match": "^\\s*//\\s*#define\\s+THERMAL_PROTECTION_(HOTENDS|BED)\\b",
+      "message": "Marlin thermal runaway protection is commented out: a loose thermistor lets the heater run until something burns.",
+      "fix": "Restore #define THERMAL_PROTECTION_HOTENDS/BED/CHAMBER; fix the cause (PID tune, thermistor, fan) instead of disabling the safeguard.",
+      "see": "slicers-gcode.md",
+      "examples": {
+        "path": "Marlin/Configuration.h",
+        "bad": "#define HEATER_0_MAXTEMP 275\n//#define THERMAL_PROTECTION_HOTENDS\n#define THERMAL_PROTECTION_BED",
+        "good": "#define HEATER_0_MAXTEMP 275\n#define THERMAL_PROTECTION_HOTENDS\n#define THERMAL_PROTECTION_BED"
+      }
+    },
+    {
+      "id": "klipper-params-uncast",
+      "severity": "medium",
+      "files": "\\.cfg$",
+      "when": "\\[gcode_macro",
+      "match": "params\\.[A-Za-z0-9_]+(\\|default\\([^)\\n]{0,40}\\))?\\s*[-+*/<>]|[-+*/]\\s*params\\.[A-Za-z0-9_]+(\\|default\\([^)\\n]{0,40}\\))?(?![\\w|(]|\\s*\\|\\s*(float|int|round))",
+      "message": "Klipper macro does maths or comparisons on params.X, which is a string: the macro errors or concatenates instead of adding.",
+      "fix": "Cast first: {% set t = params.TEMP|default(200)|float %} (or |int), then compute with t.",
+      "see": "slicers-gcode.md",
+      "examples": {
+        "path": "printer_data/config/macros.cfg",
+        "bad": "[gcode_macro HEAT_SOAK]\ngcode:\n  M190 S{params.BED|default(60) + 5}",
+        "good": "[gcode_macro HEAT_SOAK]\ngcode:\n  {% set bed = params.BED|default(60)|float %}\n  M190 S{bed + 5}"
+      }
+    },
+    {
+      "id": "klipper-macro-relative-mode-left",
+      "severity": "medium",
+      "files": "\\.cfg$",
+      "when": "\\[gcode_macro",
+      "match": "^\\s*G91\\b",
+      "unless": "^\\s*G90\\b|RESTORE_GCODE_STATE",
+      "message": "Macro switches to relative moves (G91) and never restores absolute mode: the next print move goes to the wrong place or into the bed.",
+      "fix": "Wrap the moves in SAVE_GCODE_STATE NAME=x / RESTORE_GCODE_STATE NAME=x, or end with G90.",
+      "see": "slicers-gcode.md",
+      "examples": {
+        "path": "config/macros.cfg",
+        "bad": "[gcode_macro LIFT]\ngcode:\n  G91\n  G1 Z10 F600",
+        "good": "[gcode_macro LIFT]\ngcode:\n  SAVE_GCODE_STATE NAME=lift\n  G91\n  G1 Z10 F600\n  RESTORE_GCODE_STATE NAME=lift"
+      }
+    },
+    {
+      "id": "gcode-heat-without-wait",
+      "severity": "medium",
+      "files": "\\.(gcode|g|gco|cfg|ini)$",
+      "match": "^[ \\t]*M104\\s+S(?!0\\b)[^\\n]*\\n(?:(?![ \\t]*(?:M109|M190|TEMPERATURE_WAIT|PRINT_START|START_PRINT|\\[))[^\\n]*\\n){0,12}[ \\t]*G[01]\\b[^\\n;]*\\bE[\\d.]",
+      "message": "Hotend temperature is set with M104 but nothing waits for it: the purge and first layer extrude cold, grinding filament or clogging.",
+      "fix": "Wait before extruding: M109 S<temp> (or Klipper TEMPERATURE_WAIT SENSOR=extruder MINIMUM=<temp>).",
+      "see": "slicers-gcode.md",
+      "examples": {
+        "path": "profiles/start.gcode",
+        "bad": "M140 S60\nM104 S210\nG28\nG92 E0\nG1 X100 E15 F1200",
+        "good": "M140 S60\nM104 S210\nG28\nM190 S60\nM109 S210\nG92 E0\nG1 X100 E15 F1200"
+      }
+    },
+    {
+      "id": "freecad-export-without-recompute",
+      "severity": "medium",
+      "files": "\\.(py|FCMacro)$",
+      "when": "\\.(Length|Width|Height|Radius|Radius1|Radius2|Angle|Value)\\s*=[^=]|setExpression\\(|\\.set\\(\\s*['\"]",
+      "match": "\\.(exportStep|exportStl|exportBrep|exportIges)\\(|\\b(Mesh|Part|Import|importOBJ)\\.export\\(",
+      "unless": "\\.recompute\\(",
+      "message": "FreeCAD script exports without recompute(): changed parameters are not applied and the file holds the previous geometry.",
+      "fix": "Call doc.recompute() after setting parameters and before export; check obj.isValid() / shape.isValid().",
+      "see": "code-cad.md",
+      "examples": {
+        "path": "cad/export_part.py",
+        "bad": "import FreeCAD as App, Part\ndoc = App.openDocument('box.FCStd')\ndoc.getObject('Params').set('length', '60')\nPart.export([doc.getObject('Body')], 'box.step')",
+        "good": "import FreeCAD as App, Part\ndoc = App.openDocument('box.FCStd')\ndoc.getObject('Params').set('length', '60')\ndoc.recompute()\nPart.export([doc.getObject('Body')], 'box.step')"
+      }
+    },
+    {
+      "id": "marlin-thermal-protection-loosened",
+      "severity": "high",
+      "files": "(^|/)Configuration(_adv)?\\.h$",
+      "match": "^\\s*#define\\s+(THERMAL_PROTECTION_PERIOD\\s+([2-9]\\d\\d|\\d{4,})|THERMAL_PROTECTION_HYSTERESIS\\s+([2-9]\\d|\\d{3,})|WATCH_TEMP_PERIOD\\s+([3-9]\\d\\d|\\d{4,})|WATCH_(BED_)?TEMP_INCREASE\\s+[01])\\b",
+      "message": "Marlin thermal-runaway limits loosened (period >= 200 s, hysteresis >= 20 C, watch >= 300 s or increase < 2 C): a loose thermistor heats unchecked.",
+      "fix": "Restore defaults (PERIOD 40, HYSTERESIS 4, WATCH_TEMP_PERIOD 40, WATCH_TEMP_INCREASE 2) and fix the cause: PID/MPC tune with the fan on, thermistor, heater.",
+      "see": "slicers-gcode.md",
+      "examples": {
+        "path": "Marlin/Configuration_adv.h",
+        "bad": "#if ALL(HAS_HOTEND, THERMAL_PROTECTION_HOTENDS)\n  #define THERMAL_PROTECTION_PERIOD        400 // (seconds)\n  #define THERMAL_PROTECTION_HYSTERESIS     4\n#endif",
+        "good": "#if ALL(HAS_HOTEND, THERMAL_PROTECTION_HOTENDS)\n  #define THERMAL_PROTECTION_PERIOD        40 // (seconds)\n  #define THERMAL_PROTECTION_HYSTERESIS     4\n#endif"
+      }
+    },
+    {
+      "id": "scad-global-huge-fn",
+      "severity": "low",
+      "files": "\\.scad$",
+      "match": "^\\$fn\\s*=\\s*([2-9]\\d{2}|\\d{4,})\\s*;",
+      "message": "A global $fn of 200+ gives every circle hundreds of facets: renders crawl and STLs balloon without a visibly better print.",
+      "fix": "Set mesh quality by size: $fa = 4; $fs = 0.3; and use $fn only locally for exact polygons (e.g. $fn = 6 for a hex).",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "case.scad",
+        "bad": "$fn = 360;\ncylinder(d = 3, h = 10);",
+        "good": "$fa = 4; $fs = 0.3;\ncylinder(d = 3, h = 10);"
+      }
+    },
+    {
+      "id": "klipper-min-extrude-temp-zero",
+      "severity": "high",
+      "files": "\\.cfg$",
+      "when": "\\[extruder",
+      "match": "^\\s*min_extrude_temp\\s*:\\s*0(\\.0+)?\\s*$",
+      "unless": "simulavr|pseudoserial",
+      "message": "min_extrude_temp: 0 removes Klipper's cold-extrusion guard: a cold or failed heater lets the extruder grind filament and strip or jam the hotend.",
+      "fix": "Remove the line (default 170 C) or set it just below the lowest material you print; for dry tests use a hot nozzle instead.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "klipper/printer.cfg",
+        "bad": "[extruder]\nstep_pin: PB3\nmin_extrude_temp: 0\nmax_temp: 280",
+        "good": "[extruder]\nstep_pin: PB3\nmin_extrude_temp: 170\nmax_temp: 280"
+      }
+    },
+    {
+      "id": "klipper-verify-heater-loosened",
+      "severity": "high",
+      "files": "\\.cfg$",
+      "when": "\\[verify_heater",
+      "match": "^\\s*(max_error|check_gain_time)\\s*:\\s*([3-9]\\d\\d|\\d{4,})\\b",
+      "message": "verify_heater limits raised to hundreds or thousands: thermal-runaway detection reacts minutes late or never, which is the printer's fire guard.",
+      "fix": "Restore defaults (max_error 120, check_gain_time 20 extruder / 60 bed) and fix the root cause: PID tune, thermistor, heater wiring, fan duct.",
+      "see": "materials-calibration.md",
+      "examples": {
+        "path": "printer.cfg",
+        "bad": "[verify_heater extruder]\nmax_error: 1200\ncheck_gain_time: 20",
+        "good": "[verify_heater extruder]\nmax_error: 120\ncheck_gain_time: 20"
+      }
+    },
+    {
+      "id": "marlin-cold-extrusion-disabled",
+      "severity": "medium",
+      "files": "(^|/)Configuration(_adv)?\\.h$",
+      "match": "^\\s*//\\s*#define\\s+PREVENT_COLD_EXTRUSION\\b|^\\s*#define\\s+EXTRUDE_MINTEMP\\s+0\\b",
+      "message": "Cold-extrusion protection disabled in Marlin: the extruder can push against solid plastic, grinding filament and damaging the hotend.",
+      "fix": "Keep #define PREVENT_COLD_EXTRUSION with EXTRUDE_MINTEMP 170 (or your lowest material); use M302 temporarily only for bench tests.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "Marlin/Configuration.h",
+        "bad": "//#define PREVENT_COLD_EXTRUSION\n#define EXTRUDE_MINTEMP 170",
+        "good": "#define PREVENT_COLD_EXTRUSION\n#define EXTRUDE_MINTEMP 170"
+      }
+    },
+    {
+      "id": "moonraker-trust-everyone",
+      "severity": "high",
+      "files": "(^|/)moonraker[^/]*\\.conf$",
+      "match": "^\\s*(0\\.0\\.0\\.0/0|::/0)\\s*$",
+      "message": "Moonraker trusted_clients allows every IP: anyone who reaches the port controls the heaters and motors without logging in.",
+      "fix": "List only the LAN or host ranges (e.g. 192.168.1.0/24), enable [authorization] logins, and never port-forward; use a VPN for remote access.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "printer_data/config/moonraker.conf",
+        "bad": "[authorization]\ntrusted_clients:\n  0.0.0.0/0",
+        "good": "[authorization]\ntrusted_clients:\n  192.168.1.0/24"
+      }
+    },
+    {
+      "id": "trimesh-load-scene-as-mesh",
+      "severity": "low",
+      "files": "\\.py$",
+      "when": "import trimesh|from trimesh",
+      "match": "trimesh\\.load\\(\\s*['\"][^'\"\\n]+\\.(3mf|glb|gltf)['\"]\\s*\\)",
+      "message": "trimesh.load() is deprecated (trimesh 5) and may return a Scene for 3MF/glTF, so is_watertight/volume checks crash or test the wrong object.",
+      "fix": "Use trimesh.load_mesh(path) for one merged mesh (or trimesh.load_scene and iterate scene.geometry) before mesh checks.",
+      "see": "code-cad.md",
+      "examples": {
+        "path": "scripts/check_mesh.py",
+        "bad": "import trimesh\nm = trimesh.load('out/part.3mf')\nassert m.is_watertight",
+        "good": "import trimesh\nm = trimesh.load_mesh('out/part.3mf')\nassert m.is_watertight"
+      }
+    }
+  ]
+}

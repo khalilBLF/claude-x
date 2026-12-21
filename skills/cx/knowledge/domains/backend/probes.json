@@ -1,0 +1,181 @@
+{
+  "domain": "backend",
+  "probes": [
+    {
+      "id": "python-requests-no-timeout",
+      "severity": "medium",
+      "files": "\\.py$",
+      "match": "^(?![ \\t]*#)[^\\n]{0,200}?\\brequests\\.(?:get|post|put|patch|delete|head|request)\\((?!(?:[^()]|\\([^()]{0,120}\\)){0,400}?(?:\\btimeout\\s*=|\\*\\*))",
+      "message": "requests call without timeout= waits forever on a stuck peer: one slow dependency pins every worker and the service stops answering.",
+      "fix": "Pass timeout=(connect, read), e.g. timeout=(2, 5), or use a shared httpx client with a Timeout; add bounded retries only for transient errors.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "app/services/geo.py",
+        "bad": "import requests\nr = requests.get(f\"{BASE}/lookup\", params={\"ip\": ip})",
+        "good": "import requests\nr = requests.get(f\"{BASE}/lookup\", params={\"ip\": ip}, timeout=(2, 5))"
+      },
+      "when": "^\\s*(?:import\\s+requests\\b|from\\s+requests\\s+import\\b)"
+    },
+    {
+      "id": "go-default-http-client",
+      "severity": "medium",
+      "files": "\\.go$",
+      "match": "^(?![ \\t]*//)[^\\n]{0,200}?(?:\\bhttp\\.(?:Get|Post|PostForm|Head)\\(|\\bhttp\\.DefaultClient\\b|&?http\\.Client\\{\\s*\\})",
+      "message": "Go's default http.Client has no timeout: a hung upstream leaks goroutines and connections until the process falls over.",
+      "fix": "Use a shared &http.Client{Timeout: 5 * time.Second} and per-request ctx deadlines (http.NewRequestWithContext).",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "internal/geo/client.go",
+        "bad": "resp, err := http.Get(baseURL + \"/lookup?ip=\" + ip)",
+        "good": "var client = &http.Client{Timeout: 5 * time.Second}\nreq, _ := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+\"/lookup?ip=\"+ip, nil)\nresp, err := client.Do(req)"
+      }
+    },
+    {
+      "id": "go-server-no-timeouts",
+      "severity": "medium",
+      "files": "\\.go$",
+      "match": "^(?![ \\t]*//)[^\\n]{0,200}?(?:\\bhttp\\.ListenAndServe(?:TLS)?\\(|\\bhttp\\.Server\\{)",
+      "unless": "ReadHeaderTimeout|ReadTimeout",
+      "message": "net/http server with zero timeouts (ListenAndServe or a Server{} without them): slow or idle clients hold connections forever (slowloris, fd exhaustion).",
+      "fix": "Build &http.Server{Addr, Handler, ReadHeaderTimeout, ReadTimeout, WriteTimeout, IdleTimeout} and call srv.ListenAndServe(); Shutdown(ctx) on SIGTERM.",
+      "see": "runtimes.md",
+      "examples": {
+        "path": "cmd/api/main.go",
+        "bad": "srv := &http.Server{Addr: \":8080\", Handler: mux}\nlog.Fatal(srv.ListenAndServe())",
+        "good": "srv := &http.Server{Addr: \":8080\", Handler: mux, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 120 * time.Second}\nlog.Fatal(srv.ListenAndServe())"
+      }
+    },
+    {
+      "id": "blocking-call-in-async-def",
+      "severity": "medium",
+      "files": "\\.py$",
+      "match": "^\\s*async\\s+def\\s+\\w+(?:(?!\\n\\s*(?:async\\s+)?def\\s)[\\s\\S]){0,800}?\\b(?:requests\\.(?:get|post|put|patch|delete|request)\\(|httpx\\.(?:get|post|put|patch|delete|request|stream)\\(|time\\.sleep\\(|urllib\\.request\\.urlopen\\()",
+      "message": "Blocking call inside async def freezes the event loop: every concurrent request waits, throughput collapses under load.",
+      "fix": "Use async clients (httpx.AsyncClient, asyncio.sleep, async DB driver), or make the endpoint a plain def so FastAPI runs it in the threadpool.",
+      "see": "runtimes.md",
+      "examples": {
+        "path": "app/routes/weather.py",
+        "bad": "@router.get(\"/weather\")\nasync def weather(city: str):\n    r = requests.get(URL, params={\"q\": city}, timeout=5)\n    return r.json()",
+        "good": "@router.get(\"/weather\")\nasync def weather(city: str):\n    r = await http.get(URL, params={\"q\": city})\n    return r.json()"
+      }
+    },
+    {
+      "id": "mass-assignment-from-body",
+      "severity": "high",
+      "files": "\\.(m?[jt]s)$",
+      "match": "\\.(?:create|update|updateOne|updateMany|findByIdAndUpdate|findOneAndUpdate|insert|upsert|merge|save)\\(\\s*(?:[\\w.'\"\\[\\]]+\\s*,\\s*)?(?:req|request|ctx\\.request)\\.body\\s*[,)]|\\bdata\\s*:\\s*(?:\\{\\s*\\.\\.\\.\\s*)?req\\.body\\b|\\.(?:create|save|insert|update)\\(\\s*\\{\\s*\\.\\.\\.\\s*req\\.body\\b|Object\\.assign\\(\\s*\\w+\\s*,\\s*req\\.body\\s*\\)",
+      "message": "Raw request body goes straight into a write: clients can set role, ownerId, price or tenant fields they should never control.",
+      "fix": "Validate into a DTO with an explicit field list (Zod strictObject, class-validator whitelist) and pass only allowed fields to the ORM.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "src/routes/users.ts",
+        "bad": "router.patch('/me', async (req, res) => {\n  const user = await prisma.user.update({ where: { id: req.user.id }, data: req.body });\n  res.json(user);\n});",
+        "good": "router.patch('/me', async (req, res) => {\n  const { name, avatarUrl } = ProfileSchema.parse(req.body);\n  const user = await prisma.user.update({ where: { id: req.user.id }, data: { name, avatarUrl } });\n  res.json(user);\n});"
+      }
+    },
+    {
+      "id": "tenant-from-request",
+      "severity": "high",
+      "files": "\\.(m?[jt]s|py)$",
+      "match": "\\b(?:tenantId|tenant_id|orgId|org_id|organizationId|organization_id|ownerId|owner_id)\\s*[:=]\\s*(?:req|request)\\.(?:body|query|json|args|form|GET|POST)\\b|\\{[^}\\n]{0,80}\\b(?:tenantId|tenant_id|orgId|organizationId|ownerId)\\b[^}\\n]{0,80}\\}\\s*=\\s*req\\.(?:body|query)\\b",
+      "message": "Tenant or owner id taken from client input: a user changes one field and reads or writes another tenant's data.",
+      "fix": "Derive tenant and owner from the authenticated principal (req.user / session / token claims); a tenant in the path is fine only after a membership check.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/routes/projects.ts",
+        "bad": "const projects = await db.project.findMany({ where: { tenantId: req.query.tenantId } });",
+        "good": "const projects = await db.project.findMany({ where: { tenantId: req.user.tenantId } });"
+      }
+    },
+    {
+      "id": "network-call-in-transaction",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s|py)$",
+      "match": "(\\$transaction\\(\\s*async|\\.transaction\\(\\s*async|with\\s+transaction\\.atomic\\(\\)\\s*:|async\\s+with\\s+\\w+\\.begin\\(\\)\\s*:)(?:(?!\\n\\s*\\}\\s*\\))[\\s\\S]){0,600}?\\b(fetch\\(|axios\\.|httpx\\.|requests\\.|stripe\\.|sendMail|sendEmail|send_mail|resend\\.|s3\\.|\\.publish\\()",
+      "message": "Network call inside a DB transaction holds locks and a pooled connection for the call's full latency; a slow API then exhausts the pool.",
+      "fix": "Commit first and call after (or call first and record), and use an outbox row for messages that must follow the commit.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/orders/pay.ts",
+        "bad": "await prisma.$transaction(async (tx) => {\n  const o = await tx.order.update({ where: { id }, data: { status: 'paying' } });\n  await stripe.paymentIntents.create({ amount: o.total, currency: 'eur' }, { idempotencyKey: id });\n});",
+        "good": "const o = await prisma.order.update({ where: { id }, data: { status: 'paying' } });\nawait stripe.paymentIntents.create({ amount: o.total, currency: 'eur' }, { idempotencyKey: id });"
+      }
+    },
+    {
+      "id": "stack-trace-in-response",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s|py)$",
+      "match": "\\b(json|send|JSONResponse)\\(\\s*\\{[^}]{0,120}\\b(err|error|e|exc)\\.stack\\b|traceback\\.format_exc\\(\\)[^\\n]{0,80}(Response|return)|return[^\\n]{0,80}traceback\\.format_exc\\(\\)",
+      "message": "Stack trace returned to the client: leaks file paths, library versions, SQL and internal hosts that make the next attack easy.",
+      "fix": "Log the stack server-side with the request id; return a stable problem+json body with a code and that request id.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/middleware/error.ts",
+        "bad": "app.use((err, req, res, next) => {\n  res.status(500).json({ message: err.message, stack: err.stack });\n});",
+        "good": "app.use((err, req, res, next) => {\n  log.error({ err, reqId: req.id });\n  res.status(500).json({ type: 'about:blank', title: 'Internal error', requestId: req.id });\n});"
+      }
+    },
+    {
+      "id": "uncaught-exception-keeps-running",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s)$",
+      "match": "process\\.on\\(\\s*['\"]uncaughtException['\"]",
+      "unless": "process\\.exit\\(|process\\.exitCode|process\\.abort\\(",
+      "message": "uncaughtException handler never exits: the process keeps serving in an unknown state (half-open transactions, leaked locks) instead of restarting clean.",
+      "fix": "Log the error with context, stop accepting traffic, then process.exit(1) and let the supervisor (container, systemd, PM2) restart it.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/server.ts",
+        "bad": "process.on('uncaughtException', (err) => {\n  logger.error(err);\n});",
+        "good": "process.on('uncaughtException', (err) => {\n  logger.fatal(err);\n  server.close(() => process.exit(1));\n  setTimeout(() => process.exit(1), 10_000).unref();\n});"
+      }
+    },
+    {
+      "id": "server-fetch-no-timeout",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s)$",
+      "when": "from\\s+['\"](express|fastify|hono|koa|@nestjs/[\\w-]+|@hono/node-server)['\"]|require\\(\\s*['\"](express|fastify|koa)['\"]\\s*\\)|^export\\s+async\\s+function\\s+(GET|POST|PUT|PATCH|DELETE)\\b",
+      "match": "\\bawait\\s+fetch\\((?![^;]{0,400}\\bsignal\\b)",
+      "unless": "setGlobalDispatcher|headersTimeout|bodyTimeout|AbortController|AbortSignal\\.(timeout|any)",
+      "message": "Server-side fetch() with no AbortSignal: a hung upstream holds this request (and its pool slot) for minutes, which turns one slow dependency into an outage.",
+      "fix": "Pass signal: AbortSignal.timeout(ms) (combine with the request's signal via AbortSignal.any) and map the TimeoutError to a 504 or a retry.",
+      "see": "resilience-and-overload.md",
+      "examples": {
+        "path": "src/routes/rates.ts",
+        "bad": "import { Hono } from 'hono';\nconst app = new Hono();\napp.get('/rates', async (c) => {\n  const r = await fetch('https://rates.example.com/today');\n  return c.json(await r.json());\n});",
+        "good": "import { Hono } from 'hono';\nconst app = new Hono();\napp.get('/rates', async (c) => {\n  const r = await fetch('https://rates.example.com/today', { signal: AbortSignal.timeout(3000) });\n  return c.json(await r.json());\n});"
+      }
+    },
+    {
+      "id": "flask-debug-run",
+      "severity": "high",
+      "files": "\\.py$",
+      "when": "\\bflask\\b|\\bFlask\\(",
+      "match": "\\.run\\([^)\\n]{0,200}\\bdebug\\s*=\\s*True",
+      "message": "Flask app.run(debug=True): if this entrypoint serves real traffic, the Werkzeug debugger offers code execution (PIN often derivable).",
+      "fix": "Read debug from an env var defaulting to off, and serve production with gunicorn or another WSGI/ASGI server instead of app.run().",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "app.py",
+        "bad": "from flask import Flask\napp = Flask(__name__)\nif __name__ == '__main__':\n    app.run(host='0.0.0.0', debug=True)",
+        "good": "import os\nfrom flask import Flask\napp = Flask(__name__)\nif __name__ == '__main__':\n    app.run(debug=os.environ.get('FLASK_DEBUG') == '1')"
+      }
+    },
+    {
+      "id": "go-body-readall-no-limit",
+      "severity": "medium",
+      "files": "\\.go$",
+      "match": "\\bio(?:util)?\\.ReadAll\\(\\s*(?:r|req|request)\\.Body\\s*\\)|\\bjson\\.NewDecoder\\(\\s*(?:r|req|request)\\.Body\\s*\\)\\.Decode\\(",
+      "when": "http\\.ResponseWriter",
+      "unless": "MaxBytesReader|LimitReader|MaxBytesHandler",
+      "message": "Handler reads the request body with no size cap: one huge upload exhausts memory (net/http sets no body limit; only headers are capped, at 1 MB).",
+      "fix": "Wrap first: r.Body = http.MaxBytesReader(w, r.Body, 1<<20) (or http.MaxBytesHandler on the mux) and map *http.MaxBytesError to 413.",
+      "see": "production-defaults-and-shutdown.md",
+      "examples": {
+        "path": "internal/api/upload.go",
+        "bad": "func upload(w http.ResponseWriter, r *http.Request) {\n\tdata, err := io.ReadAll(r.Body)\n\tif err != nil { return }\n\t_ = data\n}",
+        "good": "func upload(w http.ResponseWriter, r *http.Request) {\n\tr.Body = http.MaxBytesReader(w, r.Body, 1<<20)\n\tdata, err := io.ReadAll(r.Body)\n\tif err != nil { http.Error(w, \"too large\", http.StatusRequestEntityTooLarge); return }\n\t_ = data\n}"
+      }
+    }
+  ]
+}

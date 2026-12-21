@@ -1,0 +1,185 @@
+{
+  "domain": "quantum-computing",
+  "probes": [
+    {
+      "id": "qiskit-execute-or-basicaer",
+      "severity": "medium",
+      "files": "\\.(py|ipynb)$",
+      "match": "\\bfrom\\s+qiskit\\s+import\\s+[^\\n]{0,120}\\b(execute|BasicAer|Aer|IBMQ)\\b|\\bqiskit\\.execute\\(|\\bBasicAer\\.get_backend\\(",
+      "message": "Uses APIs removed in Qiskit 1.0 (execute, BasicAer, qiskit.Aer, IBMQ): the import fails on any current install.",
+      "fix": "Run circuits through primitives (StatevectorSampler locally, qiskit_ibm_runtime Sampler on IBM) or qiskit_aer.AerSimulator; use QiskitRuntimeService instead of IBMQ.",
+      "see": "qiskit-runtime-2026.md",
+      "examples": {
+        "path": "notebooks/bell.py",
+        "bad": "from qiskit import QuantumCircuit, execute, Aer\ncounts = execute(qc, Aer.get_backend('qasm_simulator'), shots=1000).result().get_counts()",
+        "good": "from qiskit import QuantumCircuit\nfrom qiskit.primitives import StatevectorSampler\ncounts = StatevectorSampler().run([qc], shots=1000).result()[0].data.meas.get_counts()"
+      }
+    },
+    {
+      "id": "qiskit-v1-primitives-import",
+      "severity": "medium",
+      "files": "\\.(py|ipynb)$",
+      "match": "\\bfrom\\s+qiskit\\.primitives\\s+import\\s+(?:\\([^)]{0,300}?|[^\\n(]{0,120}?)(?<![\\w.])(?<!\\bas\\s)(Sampler|Estimator|BackendSampler|BackendEstimator)\\b(?!V2)",
+      "message": "Imports V1 reference primitives removed in Qiskit 2.0: the code fails with ImportError on Qiskit 2.x.",
+      "fix": "Use StatevectorSampler/StatevectorEstimator or BackendSamplerV2/BackendEstimatorV2 and the PUB call shape run([(circuit, obs, params)]).",
+      "see": "qiskit-runtime-2026.md",
+      "examples": {
+        "path": "src/vqe.py",
+        "bad": "from qiskit.primitives import Estimator\nvalue = Estimator().run(ansatz, hamiltonian, theta).result().values[0]",
+        "good": "from qiskit.primitives import StatevectorEstimator as Estimator\nvalue = Estimator().run([(ansatz, hamiltonian, theta)]).result()[0].data.evs"
+      }
+    },
+    {
+      "id": "qiskit-c-if-removed",
+      "severity": "medium",
+      "files": "\\.(py|ipynb)$",
+      "match": "\\)\\.c_if\\(|\\.c_if\\(\\s*\\w+\\s*,\\s*\\d+\\s*\\)",
+      "message": "Uses Instruction.c_if, removed in Qiskit 2.0: classically controlled circuits no longer build.",
+      "fix": "Use the control-flow builder: with qc.if_test((clbit_or_register, value)): qc.x(0)",
+      "see": "MODULE.md#failure-catalog",
+      "examples": {
+        "path": "circuits/teleport.py",
+        "bad": "qc.x(2).c_if(cr, 1)",
+        "good": "with qc.if_test((cr, 1)):\n    qc.x(2)"
+      }
+    },
+    {
+      "id": "qiskit-pulse-removed",
+      "severity": "medium",
+      "files": "\\.(py|ipynb)$",
+      "match": "\\bfrom\\s+qiskit\\s+import\\s+[^\\n]{0,80}\\bpulse\\b|\\bfrom\\s+qiskit\\.pulse\\b|\\bimport\\s+qiskit\\.pulse\\b",
+      "message": "Imports qiskit.pulse, which was removed completely in Qiskit 2.0: pulse schedules cannot run on current Qiskit.",
+      "fix": "Express the experiment with gates and the backend's calibrated instructions (fractional gates, specially calibrated instructions), or pin a 1.x environment only for legacy research.",
+      "see": "qiskit-runtime-2026.md",
+      "examples": {
+        "path": "experiments/rabi.py",
+        "bad": "from qiskit import pulse\nwith pulse.build(backend) as sched:\n    pulse.play(drive, pulse.drive_channel(0))",
+        "good": "from qiskit.circuit import Parameter\ntheta = Parameter('theta')\nqc.rx(theta, 0)"
+      }
+    },
+    {
+      "id": "qiskit-v1-fake-backend-import",
+      "severity": "medium",
+      "files": "\\.(py|ipynb)$",
+      "tests": true,
+      "match": "\\bfrom\\s+qiskit\\.(?:providers\\.fake_provider|test\\.mock)[\\w.]{0,60}\\s+import\\s+(?:\\([^)]{0,300}?|[^\\n(]{0,120}?)(?<![\\w.])Fake(?!BackendV2\\b)\\w*|\\bqiskit\\.(?:providers\\.fake_provider|test\\.mock)\\.Fake(?!BackendV2\\b)\\w*\\(",
+      "message": "Imports fake backends from qiskit.providers.fake_provider or qiskit.test.mock: snapshots moved out in Qiskit 1.0 and V1 fakes were removed in 2.0.",
+      "fix": "from qiskit_ibm_runtime.fake_provider import FakeBoston (V2 device snapshots), or qiskit.providers.fake_provider.GenericBackendV2 for a synthetic backend.",
+      "see": "qiskit-runtime-2026.md",
+      "examples": {
+        "path": "tests/noise_demo.py",
+        "bad": "from qiskit.providers.fake_provider import FakeManila\nbackend = FakeManila()",
+        "good": "from qiskit_ibm_runtime.fake_provider import FakeManilaV2\nbackend = FakeManilaV2()"
+      }
+    },
+    {
+      "id": "ibm-quantum-legacy-channel",
+      "severity": "medium",
+      "files": "\\.(py|ipynb|json|ya?ml|toml)$",
+      "when": "qiskit|QiskitRuntimeService|save_account",
+      "match": "\\bchannel[\"']?\\s*[=:]\\s*[\"']ibm_quantum[\"']",
+      "message": "Uses channel ibm_quantum (IBM Quantum Platform Classic), removed in qiskit-ibm-runtime 0.41 (Jul 2025): the service cannot authenticate.",
+      "fix": "Use channel=\"ibm_quantum_platform\" (or \"ibm_cloud\") with a new API key and an instance CRN; run save_account once locally to replace the saved account.",
+      "see": "qiskit-runtime-2026.md",
+      "examples": {
+        "path": "scripts/connect.py",
+        "bad": "service = QiskitRuntimeService(channel=\"ibm_quantum\")",
+        "good": "service = QiskitRuntimeService(channel=\"ibm_quantum_platform\")"
+      }
+    },
+    {
+      "id": "ibm-runtime-backend-run",
+      "severity": "medium",
+      "files": "\\.(py|ipynb)$",
+      "when": "QiskitRuntimeService|qiskit_ibm_runtime",
+      "match": "\\bbackend\\.run\\(",
+      "unless": "AerSimulator|GenericBackendV2|BasicSimulator|fake_provider",
+      "message": "Calls backend.run() on an IBM Runtime backend: support was removed in qiskit-ibm-runtime 0.35, so jobs fail.",
+      "fix": "Transpile to ISA and submit through the primitives: Sampler(mode=backend).run([isa]) or Estimator(mode=backend).run([(isa, obs)]).",
+      "see": "qiskit-runtime-2026.md",
+      "examples": {
+        "path": "run_hw.py",
+        "bad": "service = QiskitRuntimeService()\nbackend = service.least_busy(simulator=False)\njob = backend.run(transpile(qc, backend), shots=4000)",
+        "good": "service = QiskitRuntimeService()\nbackend = service.least_busy(simulator=False)\njob = Sampler(mode=backend).run([pm.run(qc)], shots=4000)"
+      }
+    },
+    {
+      "id": "ibm-quantum-token-in-source",
+      "severity": "high",
+      "files": "\\.(py|ipynb|json|ya?ml|toml)$",
+      "tests": true,
+      "match": "\\b(QiskitRuntimeService|save_account)\\([^)]{0,300}\\btoken\\s*=\\s*[\"'][A-Za-z0-9_\\-]{20,}[\"']",
+      "message": "An IBM Quantum token or API key is hardcoded: anyone with the repo or notebook can spend the account's QPU time and read its jobs.",
+      "fix": "Revoke and regenerate the key, call QiskitRuntimeService.save_account once locally (or read an env var), and strip notebook outputs before committing.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "notebooks/run.py",
+        "bad": "service = QiskitRuntimeService(channel=\"ibm_quantum_platform\", token=\"abcdEFGH1234ijklMNOP5678qrst\")",
+        "good": "service = QiskitRuntimeService(channel=\"ibm_quantum_platform\", token=os.environ[\"QISKIT_IBM_TOKEN\"])"
+      }
+    },
+    {
+      "id": "runtime-run-without-isa-transpile",
+      "severity": "medium",
+      "files": "\\.(py|ipynb)$",
+      "when": "QiskitRuntimeService",
+      "match": "\\b(Sampler|Estimator|SamplerV2|EstimatorV2)\\(\\s*(mode\\s*=\\s*)?backend\\b",
+      "unless": "generate_preset_pass_manager|transpile\\(|pass_manager|\\.run\\(\\s*\\[?\\s*\\(?\\s*isa",
+      "message": "Runtime primitive on a real backend without any transpilation in the file: IBM rejects non-ISA circuits (unsupported gates, unmapped qubits).",
+      "fix": "Build pm = generate_preset_pass_manager(optimization_level=2-3, backend=backend), run isa = pm.run(circuit), and map observables with obs.apply_layout(isa.layout).",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "jobs/sample.py",
+        "bad": "service = QiskitRuntimeService()\nbackend = service.least_busy(simulator=False)\nsampler = Sampler(mode=backend)\njob = sampler.run([qc])",
+        "good": "service = QiskitRuntimeService()\nbackend = service.least_busy(simulator=False)\npm = generate_preset_pass_manager(optimization_level=3, backend=backend)\nsampler = Sampler(mode=backend)\njob = sampler.run([pm.run(qc)])"
+      }
+    },
+    {
+      "id": "estimator-observable-no-layout",
+      "severity": "medium",
+      "files": "\\.(py|ipynb)$",
+      "when": "generate_preset_pass_manager|transpile\\(|\\bpm\\.run\\(|pass_manager",
+      "match": "\\b(\\w+)\\s*=\\s*(?:(?:\\w*pm|\\w*pass_manager)\\.run|transpile)\\([^\\n]{0,200}\\n[\\s\\S]{0,600}?\\b\\w*estimator\\w*\\.run\\(\\s*\\[\\s*\\(\\s*\\1\\s*,|\\b\\w*estimator\\w*\\.run\\(\\s*\\[\\s*\\(\\s*(?:\\w*pm\\.run|transpile)\\(",
+      "flags": "i",
+      "unless": "apply_layout|StatevectorEstimator",
+      "message": "Estimator runs a transpiled circuit with an observable that was never mapped to the physical layout: expectation values refer to the wrong qubits.",
+      "fix": "Map the observable after transpiling: isa_obs = obs.apply_layout(isa.layout), then run([(isa, isa_obs, params)]).",
+      "see": "qiskit-runtime-2026.md",
+      "examples": {
+        "path": "vqe/energy.py",
+        "bad": "isa = pm.run(ansatz)\njob = estimator.run([(isa, hamiltonian, theta)])",
+        "good": "isa = pm.run(ansatz)\nisa_h = hamiltonian.apply_layout(isa.layout)\njob = estimator.run([(isa, isa_h, theta)])"
+      }
+    },
+    {
+      "id": "statevector-too-many-qubits",
+      "severity": "medium",
+      "files": "\\.(py|ipynb)$",
+      "when": "Statevector|method\\s*=\\s*[\"']statevector",
+      "match": "\\b(\\w+)\\s*=\\s*QuantumCircuit\\(\\s*(?:3[3-9]|[4-9]\\d|\\d{3,})\\s*[,)][\\s\\S]{0,800}?(?:\\bStatevector(?:\\.from_instruction)?\\(\\s*\\1\\b|\\bStatevector(?:Sampler|Estimator)\\([^)\\n]{0,40}\\)\\.run\\(\\s*\\[\\s*\\(?\\s*\\1\\b)",
+      "message": "Statevector simulation of 33+ qubits needs 2^n x 16 bytes (33 qubits = 128 GiB): the job runs out of memory.",
+      "fix": "Use a matrix_product_state or stabilizer method, reduce the qubit count, or test a smaller instance; check memory = 16 * 2**n bytes first.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "sim/big.py",
+        "bad": "qc = QuantumCircuit(40)\nsv = Statevector.from_instruction(qc)",
+        "good": "qc = QuantumCircuit(24)\nsv = Statevector.from_instruction(qc)"
+      }
+    },
+    {
+      "id": "pennylane-removed-api",
+      "severity": "medium",
+      "files": "\\.(py|ipynb)$",
+      "when": "pennylane",
+      "match": "\\bq(?:ml|p)\\.(?:grad|jacobian|jvp|vjp)\\([^\\n]{0,200}?\\bargnum\\s*=|[\"']default\\.qubit\\.(?:autograd|torch|tf|jax|legacy)[\"']|\\bq(?:ml|p)\\.device\\([^)]{0,300}?\\bcustom_decomps\\s*=|\\bq(?:ml|p)\\.qnn\\.KerasLayer\\b",
+      "message": "Uses PennyLane APIs removed in 0.39-0.45 (argnum=, custom_decomps=, default.qubit.<interface>, qnn.KerasLayer): fails on current PennyLane.",
+      "fix": "argnum= -> argnums=; replace custom_decomps with registered decomposition rules; use default.qubit (interface inferred); move Keras models to Torch or JAX.",
+      "see": "cirq-and-pennylane.md",
+      "examples": {
+        "path": "qml/train.py",
+        "bad": "import pennylane as qp\ndev = qp.device(\"default.qubit.autograd\", wires=2)\ng = qp.grad(cost, argnum=0)(w)",
+        "good": "import pennylane as qp\ndev = qp.device(\"default.qubit\", wires=2)\ng = qp.grad(cost, argnums=0)(w)"
+      }
+    }
+  ]
+}

@@ -1,0 +1,157 @@
+{
+  "domain": "local-llm-inference",
+  "probes": [
+    {
+      "id": "llm-port-published-all-interfaces",
+      "severity": "high",
+      "files": "(^|/)(docker-)?compose[^/]*\\.ya?ml$",
+      "when": "ollama|vllm|llama[.-]?cpp|llama-server|sglang|lmstudio|text-generation-inference|localai",
+      "match": "^\\s*-\\s*[\"']?(?:0\\.0\\.0\\.0:)?\\d{2,5}:(?:11434|30000|9931)\\b",
+      "message": "Ollama/SGLang/llama-server port is published on all interfaces; Ollama has no auth, so anyone on the network or internet can use or abuse it.",
+      "fix": "Publish as \"127.0.0.1:11434:11434\" and reach it remotely through a VPN or an authenticating TLS reverse proxy.",
+      "see": "home-server-jarvis.md",
+      "examples": {
+        "path": "docker-compose.yml",
+        "bad": "services:\n  ollama:\n    image: ollama/ollama\n    ports:\n      - \"11434:11434\"\n",
+        "good": "services:\n  ollama:\n    image: ollama/ollama\n    ports:\n      - \"127.0.0.1:11434:11434\"\n"
+      }
+    },
+    {
+      "id": "llm-server-public-no-api-key",
+      "severity": "high",
+      "files": "\\.(sh|service|ya?ml|toml|conf|env)$|Dockerfile[^/]*$|Procfile$|Makefile$",
+      "match": "^(?![^\\n]{0,600}--api-key)[^\\n]{0,300}(?:vllm\\s+serve|llama-server|sglang\\.launch_server)\\b[^\\n]{0,400}--host[ =]+0\\.0\\.0\\.0",
+      "unless": "--api-key|LLAMA_API_KEY|VLLM_API_KEY|LLAMA_ARG_API_KEY",
+      "message": "Inference server listens on 0.0.0.0 with no API key, so every host that can reach the port can run prompts on your GPU.",
+      "fix": "Bind 127.0.0.1 behind a proxy/VPN, or at least add --api-key-file / --api-key from an env secret and firewall the port.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "deploy/start.sh",
+        "bad": "vllm serve Qwen/Qwen3-8B --host 0.0.0.0 --port 8000",
+        "good": "vllm serve Qwen/Qwen3-8B --host 127.0.0.1 --port 8000"
+      }
+    },
+    {
+      "id": "ollama-origins-wildcard",
+      "severity": "high",
+      "files": "\\.(sh|service|ya?ml|env|conf|plist|ps1|md|txt)$|Dockerfile[^/]*$",
+      "match": "OLLAMA_ORIGINS\\s*[=:]\\s*[\"']?\\*",
+      "message": "OLLAMA_ORIGINS=* lets any website open in the user's browser call the local Ollama API (run, pull, delete models).",
+      "fix": "List exact origins (e.g. chrome-extension://<id>, http://localhost:3000) and keep the defaults otherwise.",
+      "see": "serving-engines.md",
+      "examples": {
+        "path": "ollama.env",
+        "bad": "OLLAMA_HOST=127.0.0.1:11434\nOLLAMA_ORIGINS=*\n",
+        "good": "OLLAMA_HOST=127.0.0.1:11434\nOLLAMA_ORIGINS=http://localhost:3000\n"
+      }
+    },
+    {
+      "id": "ollama-default-context-long-input",
+      "severity": "medium",
+      "files": "\\.(py|[jt]sx?)$",
+      "when": "chunks|documents|retriev|transcript|pdf|context_docs|history",
+      "match": "\\bollama\\.(?:chat|generate)\\(|/api/(?:chat|generate)[\"'`]",
+      "unless": "num_ctx|OLLAMA_CONTEXT_LENGTH|numCtx|[\"']options[\"']\\s*[:\\]]|\\boptions\\s*=\\s*\\{|\\.get\\([\"']options[\"']|\\boptions\\s*:\\s*(?:dict|Dict|Optional|Record)|[\"']keep_alive[\"']\\s*:\\s*0\\b",
+      "message": "Long inputs sent to Ollama with its default 4096-token context: the start of the prompt is silently dropped.",
+      "fix": "Pass options={'num_ctx': N} per request (or set OLLAMA_CONTEXT_LENGTH / Modelfile PARAMETER num_ctx) sized to the real prompt.",
+      "see": "serving-engines.md",
+      "examples": {
+        "path": "app/rag.py",
+        "bad": "ctx = '\\n'.join(c.text for c in chunks)\nr = ollama.chat(model='qwen3:8b', messages=[{'role': 'user', 'content': ctx + q}])",
+        "good": "ctx = '\\n'.join(c.text for c in chunks)\nr = ollama.chat(model='qwen3:8b', messages=[{'role': 'user', 'content': ctx + q}], options={'num_ctx': 16384})"
+      }
+    },
+    {
+      "id": "llama-cpp-python-default-ctx",
+      "severity": "medium",
+      "files": "\\.py$",
+      "when": "llama_cpp",
+      "match": "(?<!^[ \\t]*(?:>>>|\\.\\.\\.)[^\\n]{0,80})\\bLlama(?:\\.from_pretrained)?\\((?![^)]{0,500}\\b(?:n_ctx|vocab_only)\\b)[^)]{0,500}\\)",
+      "flags": "s",
+      "message": "llama-cpp-python Llama() defaults to n_ctx=512 and n_gpu_layers=0: prompts truncate and everything runs on CPU.",
+      "fix": "Llama(model_path=..., n_ctx=16384, n_gpu_layers=-1, flash_attn=True) with n_ctx sized to your prompts.",
+      "see": "serving-engines.md",
+      "examples": {
+        "path": "app/llm.py",
+        "bad": "from llama_cpp import Llama\nllm = Llama(model_path='models/qwen3-8b-q4_k_m.gguf')",
+        "good": "from llama_cpp import Llama\nllm = Llama(model_path='models/qwen3-8b-q4_k_m.gguf', n_ctx=16384, n_gpu_layers=-1)"
+      }
+    },
+    {
+      "id": "local-model-loaded-per-request",
+      "severity": "medium",
+      "files": "\\.py$",
+      "match": "@(?:app|router|bp|api)\\.(?:get|post|put|route|websocket)\\([^\\n]*\\n[\\s\\S]{0,600}?\\n[ \\t]+[^\\n]{0,80}\\b(?:Llama(?:\\.from_pretrained)?|AutoModelForCausalLM\\.from_pretrained|mlx_lm\\.load|LLM)\\(",
+      "unless": "lru_cache|functools\\.cache|@cache\\b|lifespan|global\\s+\\w+|if\\s+\\w+\\s+is\\s+None",
+      "message": "Model weights are loaded inside a request handler: every request pays seconds of load time and memory can double under concurrency.",
+      "fix": "Load once at startup (module global, lifespan handler, or a cached getter) and reuse it; serve heavy models from a dedicated engine.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "app/main.py",
+        "bad": "@app.post('/chat')\ndef chat(req: Req):\n    llm = Llama(model_path=MODEL, n_ctx=8192)\n    return llm.create_chat_completion(messages=req.messages)",
+        "good": "llm = Llama(model_path=MODEL, n_ctx=8192)\n\n@app.post('/chat')\ndef chat(req: Req):\n    return llm.create_chat_completion(messages=req.messages)"
+      }
+    },
+    {
+      "id": "vllm-container-without-gpu",
+      "severity": "medium",
+      "files": "(^|/)(docker-)?compose[^/]*\\.ya?ml$",
+      "when": "image:\\s*[\"']?vllm/vllm-openai",
+      "match": "image:\\s*[\"']?vllm/vllm-openai",
+      "unless": "driver:\\s*[\"']?nvidia|capabilities:\\s*\\[\\s*[\"']?gpu|runtime:\\s*nvidia|gpus:|/dev/kfd|NVIDIA_VISIBLE_DEVICES",
+      "message": "vLLM GPU image without a GPU reservation: the container starts without CUDA devices and crashes or fails to load the model.",
+      "fix": "Add deploy.resources.reservations.devices: [{driver: nvidia, count: all, capabilities: [gpu]}] (or gpus: all) and check nvidia-smi in the container.",
+      "see": "home-server-jarvis.md",
+      "examples": {
+        "path": "compose.yaml",
+        "bad": "services:\n  llm:\n    image: vllm/vllm-openai:latest\n    command: --model Qwen/Qwen3-8B\n",
+        "good": "services:\n  llm:\n    image: vllm/vllm-openai:latest\n    command: --model Qwen/Qwen3-8B\n    deploy:\n      resources:\n        reservations:\n          devices:\n            - driver: nvidia\n              count: all\n              capabilities: [gpu]\n"
+      }
+    },
+    {
+      "id": "ollama-pull-unpinned-tag",
+      "severity": "low",
+      "files": "\\.(sh|ya?ml|ps1|md)$|Dockerfile[^/]*$|Makefile$",
+      "match": "\\bollama\\s+(?:pull|run)\\s+(?!-)[\\w./-]+(?![\\w./:-])",
+      "message": "Model pulled without a tag follows :latest, which can change size, quant or template between deploys.",
+      "fix": "Pin an explicit tag such as qwen3:8b-q4_K_M (and record its digest from ollama show / ollama list).",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "scripts/setup.sh",
+        "bad": "ollama pull qwen3\n",
+        "good": "ollama pull qwen3:8b-q4_K_M\n"
+      }
+    },
+    {
+      "id": "llama-cpp-python-cpu-only",
+      "severity": "medium",
+      "files": "\\.py$",
+      "when": "llama_cpp",
+      "match": "(?<!^[ \\t]*(?:>>>|\\.\\.\\.)[^\\n]{0,80})\\bLlama(?:\\.from_pretrained)?\\((?![^)]{0,500}\\b(?:n_gpu_layers|vocab_only)\\b)[^)]{0,500}\\bn_ctx\\b[^)]{0,500}\\)",
+      "unless": "n_gpu_layers\\s*=|N_GPU_LAYERS",
+      "message": "Llama() without n_gpu_layers runs every layer on the CPU (default 0) even with a GPU build: generation is often 5-20x slower.",
+      "fix": "Pass n_gpu_layers=-1 (all layers) or a measured count, install a CUDA/Metal wheel, and confirm offload in the load log.",
+      "see": "serving-engines.md",
+      "examples": {
+        "path": "app/llm.py",
+        "bad": "from llama_cpp import Llama\nllm = Llama(model_path='models/qwen3-8b-q4_k_m.gguf', n_ctx=16384)\n",
+        "good": "from llama_cpp import Llama\nllm = Llama(model_path='models/qwen3-8b-q4_k_m.gguf', n_ctx=16384, n_gpu_layers=-1)\n"
+      }
+    },
+    {
+      "id": "vllm-serve-without-max-model-len",
+      "severity": "low",
+      "files": "\\.(sh|service|ya?ml|toml|conf)$|Dockerfile[^/]*$|Procfile$|Makefile$",
+      "match": "^[ \\t]*(?:-[ \\t]+|(?:command|entrypoint|ExecStart|CMD|RUN)[ \\t]*[:=]?[ \\t]*|exec[ \\t]+|sudo[ \\t]+)?[\"'\\[]?[ \\t]*vllm\\s+serve\\s+[\\w./:-]+(?:[ \\t]+--?[\\w-]+(?:[ =][^\\s\\\\]+)?){0,30}[ \\t]*[\"'\\]]?[ \\t]*$",
+      "unless": "--max-model-len|max_model_len|MAX_MODEL_LEN|max-model-len",
+      "message": "vllm serve without --max-model-len takes the model's full context: a 128k+ model can fail at start (KV cache too small) or leave few concurrent slots.",
+      "fix": "Set --max-model-len to the longest prompt+output you need (or 'auto' to fit memory) and size --max-num-seqs for your concurrency.",
+      "see": "serving-engines.md",
+      "examples": {
+        "path": "deploy/start.sh",
+        "bad": "vllm serve Qwen/Qwen3-32B-AWQ --host 127.0.0.1 --port 8000 --api-key-file /run/key\n",
+        "good": "vllm serve Qwen/Qwen3-32B-AWQ --host 127.0.0.1 --port 8000 --api-key-file /run/key --max-model-len 32768\n"
+      }
+    }
+  ]
+}

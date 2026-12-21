@@ -1,0 +1,154 @@
+{
+  "domain": "web-3d-webgpu",
+  "probes": [
+    {
+      "id": "mesh-per-item-in-loop",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?)$",
+      "when": "three",
+      "match": "for\\s*\\(\\s*(let|var)\\s+\\w+\\s*=\\s*0\\s*;\\s*\\w+\\s*<\\s*(\\d{3,}|[\\w.]+\\.length|count|n|N|total)\\b[^)]{0,40}\\)\\s*\\{[^}]{0,300}?\\bnew\\s+(THREE\\.)?Mesh\\s*\\(",
+      "unless": "InstancedMesh|BatchedMesh|mergeGeometries|<Instances|<Instance\\b|Merged",
+      "message": "One Mesh per item in a loop: every object is its own draw call, so hundreds of items stall the CPU, especially on phones.",
+      "fix": "Use InstancedMesh (same geometry and material) or BatchedMesh, or merge static geometry; set matrices with setMatrixAt.",
+      "see": "r3f-performance.md",
+      "examples": {
+        "path": "src/scene/trees.js",
+        "bad": "import * as THREE from 'three';\nfor (let i = 0; i < 2000; i++) {\n  const tree = new THREE.Mesh(treeGeo, treeMat);\n  tree.position.set(xs[i], 0, zs[i]);\n  scene.add(tree);\n}",
+        "good": "import * as THREE from 'three';\nconst trees = new THREE.InstancedMesh(treeGeo, treeMat, 2000);\nfor (let i = 0; i < 2000; i++) {\n  trees.setMatrixAt(i, m.makeTranslation(xs[i], 0, zs[i]));\n}\nscene.add(trees);"
+      }
+    },
+    {
+      "id": "alloc-in-useframe",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?)$",
+      "match": "useFrame\\(\\s*(\\([^)]*\\)|\\w+)\\s*=>\\s*\\{[^}]{0,300}?\\bnew\\s+(THREE\\.)?(Vector[234]|Matrix[34]|Quaternion|Euler|Color|Box3|Sphere|Raycaster|\\w+Geometry|\\w+Material)\\s*\\(",
+      "message": "New three.js objects allocated inside useFrame (every frame): garbage collection then causes periodic stutters.",
+      "fix": "Create scratch objects once (module scope or useMemo) and reuse them with .set()/.copy() inside useFrame.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/components/Follower.tsx",
+        "bad": "useFrame((state) => {\n  const target = new THREE.Vector3(state.pointer.x, state.pointer.y, 0);\n  ref.current.position.lerp(target, 0.1);\n});",
+        "good": "const target = new THREE.Vector3();\nuseFrame((state) => {\n  target.set(state.pointer.x, state.pointer.y, 0);\n  ref.current.position.lerp(target, 0.1);\n});"
+      }
+    },
+    {
+      "id": "setstate-in-useframe",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?)$",
+      "match": "const\\s*\\[\\s*\\w+\\s*,\\s*(set[A-Z]\\w*)\\s*\\]\\s*=\\s*(?:React\\.)?useState\\b[\\s\\S]{0,3000}?useFrame\\(\\s*(?:\\([^)]*\\)|\\w+)\\s*=>\\s*\\{[^}]{0,300}?(?<![.\\w])\\1\\s*\\(",
+      "message": "React state setter called inside useFrame: React re-renders the tree up to 60-120 times per second and frame time collapses (reported at the useState line).",
+      "fix": "Mutate refs (ref.current.position, material uniforms) inside useFrame; keep React state for discrete changes only.",
+      "see": "r3f-performance.md",
+      "examples": {
+        "path": "src/components/Spinner.tsx",
+        "bad": "const [angle, setAngle] = useState(0);\nuseFrame((_, delta) => {\n  setAngle((a) => a + delta);\n});",
+        "good": "const [hovered, setHovered] = useState(false);\nuseFrame((_, delta) => {\n  ref.current.rotation.y += delta;\n  setItemAt(mesh, i);\n});"
+      }
+    },
+    {
+      "id": "ktx2-loader-no-detect-support",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?)$",
+      "match": "new\\s+KTX2Loader\\s*\\(",
+      "unless": "detectSupport\\s*\\(",
+      "message": "KTX2Loader created without detectSupport(renderer): it cannot choose a GPU format to transcode to, so KTX2 textures fail or load black.",
+      "fix": "Call ktx2Loader.setTranscoderPath('/decoders/basis/').detectSupport(renderer) once, then share the loader.",
+      "see": "gltf-pipeline.md",
+      "examples": {
+        "path": "src/loaders.ts",
+        "bad": "const ktx2 = new KTX2Loader().setTranscoderPath('/basis/');\ngltfLoader.setKTX2Loader(ktx2);",
+        "good": "const ktx2 = new KTX2Loader().setTranscoderPath('/basis/').detectSupport(renderer);\ngltfLoader.setKTX2Loader(ktx2);"
+      }
+    },
+    {
+      "id": "webgpu-adapter-unchecked",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?)$",
+      "match": "requestAdapter\\s*\\([^)]*\\)\\s*\\)\\s*(!|\\?)?\\.requestDevice|const\\s+(\\w+)\\s*=\\s*await\\s+navigator\\.gpu\\.requestAdapter\\([^)]*\\)\\s*;?\\s*\\n\\s*(const|let)\\s+\\w+\\s*=\\s*await\\s+\\2\\.requestDevice",
+      "message": "WebGPU adapter used without a null check: on unsupported or blocklisted GPUs requestAdapter returns null and the page crashes instead of falling back.",
+      "fix": "Check navigator.gpu and the adapter; if either is missing, switch to the WebGL2 path and tell the user.",
+      "see": "webgpu-compute.md",
+      "examples": {
+        "path": "src/gpu/init.ts",
+        "bad": "const adapter = await navigator.gpu.requestAdapter();\nconst device = await adapter.requestDevice();",
+        "good": "const adapter = await navigator.gpu?.requestAdapter();\nif (!adapter) return initWebGL2();\nconst device = await adapter.requestDevice();"
+      }
+    },
+    {
+      "id": "webgl-only-api-on-webgpurenderer",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?)$",
+      "when": "WebGPURenderer|three/webgpu",
+      "match": "new\\s+(THREE\\.)?(ShaderMaterial|RawShaderMaterial|EffectComposer)\\s*\\(|\\.onBeforeCompile\\s*=",
+      "message": "ShaderMaterial, onBeforeCompile or EffectComposer used with WebGPURenderer: they are not supported there, so objects or effects silently do not render.",
+      "fix": "Port to node materials with TSL (three/tsl) and post-processing to RenderPipeline + pass(), or keep this scene on WebGLRenderer.",
+      "see": "MODULE.md#failure-catalog",
+      "examples": {
+        "path": "src/scene/water.ts",
+        "bad": "import * as THREE from 'three/webgpu';\nconst renderer = new THREE.WebGPURenderer();\nconst water = new THREE.ShaderMaterial({ vertexShader, fragmentShader });",
+        "good": "import * as THREE from 'three/webgpu';\nconst renderer = new THREE.WebGPURenderer();\nconst water = new THREE.MeshStandardNodeMaterial();\nwater.positionNode = wavePosition;"
+      }
+    },
+    {
+      "id": "raycast-whole-scene-on-move",
+      "severity": "low",
+      "files": "\\.(m?[jt]sx?)$",
+      "when": "pointermove|mousemove|onPointerMove",
+      "match": "\\.intersectObjects?\\s*\\(\\s*scene(\\.children)?\\s*,\\s*true\\s*\\)",
+      "unless": "acceleratedRaycast|computeBoundsTree|three-mesh-bvh",
+      "message": "Recursive raycast against the whole scene on pointer move: every triangle of every mesh is tested per event, so hover lags on dense models.",
+      "fix": "Raycast only a list of pickable proxies or layers, throttle to animation frames, and add three-mesh-bvh for dense meshes.",
+      "see": "r3f-performance.md",
+      "examples": {
+        "path": "src/interaction/hover.js",
+        "bad": "canvas.addEventListener('pointermove', (e) => {\n  raycaster.setFromCamera(ndc(e), camera);\n  const hits = raycaster.intersectObjects(scene.children, true);\n});",
+        "good": "canvas.addEventListener('pointermove', (e) => {\n  raycaster.setFromCamera(ndc(e), camera);\n  const hits = raycaster.intersectObjects(pickables, false);\n});"
+      }
+    },
+    {
+      "id": "instanced-mesh-stale-bounds",
+      "severity": "low",
+      "files": "\\.(m?[jt]sx?)$",
+      "match": "\\.instanceMatrix\\.needsUpdate\\s*=\\s*true",
+      "unless": "computeBoundingSphere|frustumCulled\\s*=\\s*false|frustumCulled=\\{false\\}",
+      "message": "Instances moved without recomputing bounds: the InstancedMesh is culled as one object, so instances pop out of view near screen edges.",
+      "fix": "Call mesh.computeBoundingSphere() after updating instance matrices, or set frustumCulled = false for widely spread instances.",
+      "see": "r3f-performance.md",
+      "examples": {
+        "path": "src/scene/crowd.ts",
+        "bad": "for (let i = 0; i < n; i++) mesh.setMatrixAt(i, mats[i]);\nmesh.instanceMatrix.needsUpdate = true;",
+        "good": "for (let i = 0; i < n; i++) mesh.setMatrixAt(i, mats[i]);\nmesh.instanceMatrix.needsUpdate = true;\nmesh.computeBoundingSphere();"
+      }
+    },
+    {
+      "id": "three-removed-or-dead-api",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?)$",
+      "match": "from\\s+['\"]three/(?:examples/jsm|addons)/(?:postprocessing|shaders)/(?:SSAOPass|GTAOPass|SAOPass|SSRPass|TAARenderPass|SavePass|GammaCorrectionShader|SSAOShader|GTAOShader|SAOShader|SSRShader|ACESFilmicToneMappingShader|SubsurfaceScatteringShader)(?:\\.js)?['\"]|\\bnew\\s+(?:THREE\\.)?LightProbe\\s*\\(|\\bLightProbeGenerator\\.from",
+      "message": "three r188 removed these passes/shaders and LightProbe no longer lights anything: the upgrade breaks the build or silently darkens the scene.",
+      "fix": "Port AO/SSR/TAA to WebGPURenderer nodes (GTAONode, SSAONode, SSAARenderPass on WebGL), use OutputPass or setEffects() for gamma, Scene.environment or LightProbeGrid for probes.",
+      "see": "MODULE.md#failure-catalog",
+      "examples": {
+        "path": "src/scene/post.ts",
+        "bad": "import { SSAOPass } from 'three/examples/jsm/postprocessing/SSAOPass.js';\nimport { GammaCorrectionShader } from 'three/addons/shaders/GammaCorrectionShader.js';",
+        "good": "import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';\nimport { RenderPass } from 'three/addons/postprocessing/RenderPass.js';"
+      }
+    },
+    {
+      "id": "webgpu-renderer-used-before-init",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?)$",
+      "when": "WebGPURenderer",
+      "unless": "\\.init\\(\\s*\\)|setAnimationLoop\\s*\\(",
+      "match": "\\b(?:renderer|gl|webgpuRenderer)\\.(?:render|compute|renderAsync|computeAsync)\\s*\\(",
+      "message": "WebGPURenderer used without await renderer.init() or setAnimationLoop: the first frames render nothing or throw, and *Async methods are deprecated.",
+      "fix": "Drive frames with renderer.setAnimationLoop(fn), or await renderer.init() before the first render/compute (needed for on-demand rendering).",
+      "see": "webgpu-compute.md",
+      "examples": {
+        "path": "src/viewer.ts",
+        "bad": "import { WebGPURenderer } from 'three/webgpu';\nconst renderer = new WebGPURenderer();\nfunction loop() { renderer.render(scene, camera); requestAnimationFrame(loop); }\nloop();",
+        "good": "import { WebGPURenderer } from 'three/webgpu';\nconst renderer = new WebGPURenderer();\nawait renderer.init();\nfunction loop() { renderer.render(scene, camera); requestAnimationFrame(loop); }\nloop();"
+      }
+    }
+  ]
+}

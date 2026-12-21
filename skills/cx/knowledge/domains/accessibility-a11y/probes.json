@@ -1,0 +1,175 @@
+{
+  "domain": "accessibility-a11y",
+  "probes": [
+    {
+      "id": "click-on-non-interactive",
+      "severity": "medium",
+      "files": "\\.(html?|[jt]sx|vue|svelte|astro)$",
+      "match": "<(div|span|li|td|img|p)\\b(?!(?:=>|[^>]){0,300}(\\brole=|backdrop|overlay|aria-hidden))(?![^\\n]{0,300}stopPropagation)[^>]{0,300}(\\bonClick=|@click\\b|v-on:click|\\bon:click=)",
+      "message": "Click handler on a non-interactive element without a role: keyboard and screen reader users cannot reach or activate it.",
+      "fix": "Use <button type=\"button\"> (or <a href> for navigation). Only if impossible: role, tabindex=\"0\" and Enter/Space key handling.",
+      "see": "MODULE.md#failure-catalog",
+      "examples": {
+        "path": "src/components/Card.tsx",
+        "bad": "<div className=\"card\" onClick={() => open(id)}>{title}</div>",
+        "good": "<button type=\"button\" className=\"card\" onClick={() => open(id)}>{title}</button>"
+      }
+    },
+    {
+      "id": "anchor-without-href-as-button",
+      "severity": "medium",
+      "files": "\\.(html?|[jt]sx|vue|svelte|astro)$",
+      "match": "<a\\b(?!(?:=>|[^>]){0,300}\\b(href|role)=)(?!(?:=>|[^>]){0,300}\\{\\s*\\.\\.\\.)[^>]{0,300}(\\bonClick=|@click\\b|v-on:click|\\bon:click=)",
+      "message": "Anchor with a click handler but no href: not focusable with Tab and announced as plain text, so keyboard users cannot use it.",
+      "fix": "Actions use <button type=\"button\">; navigation uses <a href=\"/path\"> (let the router intercept it).",
+      "see": "MODULE.md#failure-catalog",
+      "examples": {
+        "path": "src/Nav.jsx",
+        "bad": "<a className=\"link\" onClick={() => logout()}>Sign out</a>",
+        "good": "<button type=\"button\" className=\"link\" onClick={() => logout()}>Sign out</button>"
+      }
+    },
+    {
+      "id": "positive-tabindex",
+      "severity": "medium",
+      "files": "\\.(html?|[jt]sx|vue|svelte|astro)$",
+      "match": "\\btab[iI]ndex=(\"|'|\\{\\s*)[1-9]",
+      "message": "Positive tabindex reorders the whole page's tab sequence: focus jumps unpredictably and breaks as the page changes.",
+      "fix": "Use tabindex 0 or -1 only; make DOM order match visual order instead of forcing sequence numbers.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/pages/Login.tsx",
+        "bad": "<input name=\"email\" tabIndex={1} />",
+        "good": "<input name=\"email\" />"
+      }
+    },
+    {
+      "id": "aria-hidden-on-focusable",
+      "severity": "high",
+      "files": "\\.(html?|[jt]sx|vue|svelte|astro)$",
+      "match": "<(button|a|input|select|textarea)\\b(?![^>]{0,300}(tab[iI]ndex=(\"|'|\\{\\s*)?-1|\\bdisabled\\b))[^>]{0,300}aria-hidden=(\"true\"|'true'|\\{\\s*true\\s*\\})",
+      "message": "aria-hidden on a focusable control: keyboard focus lands on an element screen readers say does not exist (silent focus).",
+      "fix": "Remove aria-hidden, or hide it from everyone (hidden, inert, display:none) or take it out of tab order when it must be hidden.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/Drawer.tsx",
+        "bad": "<button aria-hidden=\"true\" onClick={close}>Close</button>",
+        "good": "<button type=\"button\" onClick={close}>Close</button>"
+      }
+    },
+    {
+      "id": "img-without-alt",
+      "severity": "medium",
+      "files": "\\.(html?|[jt]sx|vue|svelte|astro)$",
+      "match": "<img\\b(?!(?:=>|[^>]){0,400}(\\balt=|:alt=|\\{\\s*\\.\\.\\.|v-bind=))(?:=>|[^>]){0,400}>",
+      "message": "Image without alt: screen readers read the file name or URL (missing alt is on 53% of home pages).",
+      "fix": "alt=\"what it conveys\" for meaningful images, alt=\"\" for decorative ones; translate alt text with the other strings.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/ProductCard.vue",
+        "bad": "<img :src=\"p.image\" class=\"thumb\">",
+        "good": "<img :src=\"p.image\" :alt=\"p.name\" class=\"thumb\">"
+      }
+    },
+    {
+      "id": "icon-only-button-no-name",
+      "severity": "medium",
+      "files": "\\.(html?|[jt]sx|vue|svelte|astro)$",
+      "match": "<button\\b(?!(?:=>|[^>]){0,300}(aria-label|aria-labelledby|title=|\\{\\s*\\.\\.\\.))(?:=>|[^>]){0,300}>\\s*<(svg\\b[^>]{0,300}/>|svg\\b(?![\\s\\S]{0,400}<title)[\\s\\S]{0,400}?</svg>|[A-Z]\\w*Icon\\b[^>]{0,200}/>|[A-Z]\\w*\\s[^>]{0,200}/>)\\s*</button>",
+      "message": "Button whose only content is an icon has no accessible name: screen readers announce just \"button\" (empty buttons: 30.6% of home pages).",
+      "fix": "Add visually hidden text (<span className=\"sr-only\">Close</span>) or aria-label, and mark the icon aria-hidden=\"true\".",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/Modal.tsx",
+        "bad": "<button onClick={onClose}>\n  <XIcon className=\"size-4\" />\n</button>",
+        "good": "<button onClick={onClose} aria-label={t('close')}>\n  <XIcon aria-hidden=\"true\" className=\"size-4\" />\n</button>"
+      }
+    },
+    {
+      "id": "zoom-disabled",
+      "severity": "high",
+      "files": "\\.(html?|[jt]sx?|vue|svelte|astro|php|erb)$",
+      "match": "user-scalable\\s*=\\s*(no|0)|maximum-scale\\s*=\\s*1(\\.0)?\\b|userScalable\\s*:\\s*false|maximumScale\\s*:\\s*1\\b",
+      "message": "Viewport blocks pinch zoom: low-vision users cannot enlarge text (WCAG 1.4.4), and the page fails audits outright.",
+      "fix": "Use content=\"width=device-width, initial-scale=1\" only; fix input zoom on iOS with a 16px font-size, not by disabling zoom.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "app/layout.tsx",
+        "bad": "export const viewport = { width: 'device-width', initialScale: 1, maximumScale: 1, userScalable: false };",
+        "good": "export const viewport = { width: 'device-width', initialScale: 1 };"
+      }
+    },
+    {
+      "id": "html-without-lang",
+      "severity": "medium",
+      "files": "\\.(html?|[jt]sx|php|erb|astro|hbs|njk)$",
+      "match": "^[ \\t]*(?:return\\s*\\(?\\s*|\\(\\s*)?<html\\b(?![^>]{0,300}(\\blang\\b|\\{\\s*\\.\\.\\.))[^>]{0,300}>",
+      "message": "Root <html> has no lang: screen readers guess the voice, so Arabic or French pages are read with the wrong pronunciation.",
+      "fix": "Render <html lang={locale} dir={dir}> from the active locale on the server (lang=\"ar-DZ\", \"fr-DZ\", \"en\").",
+      "see": "screen-readers-arabic.md",
+      "examples": {
+        "path": "app/layout.tsx",
+        "bad": "return (<html>\n  <body>{children}</body>\n</html>);",
+        "good": "return (<html lang={locale} dir={dir}>\n  <body>{children}</body>\n</html>);"
+      }
+    },
+    {
+      "id": "paste-blocked-on-credentials",
+      "severity": "high",
+      "files": "\\.(html?|[jt]sx?|vue|svelte|astro)$",
+      "match": "(onPaste|@paste(\\.prevent)?|on:paste|onpaste)\\s*=\\s*[\"'{][^\\n]{0,120}(preventDefault|return false|\\.prevent)|@paste\\.prevent|addEventListener\\(\\s*['\"]paste['\"][^\\n]{0,120}preventDefault",
+      "when": "password|otp|one-time-code|pin|verification",
+      "message": "Paste is blocked on a sign-in field: password managers and users with memory impairments cannot log in (WCAG 2.2 3.3.8).",
+      "fix": "Remove the paste blocker; add autocomplete=\"current-password\" or \"one-time-code\" so managers and SMS autofill work.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/auth/Otp.tsx",
+        "bad": "<input name=\"otp\" autoComplete=\"one-time-code\" onPaste={(e) => e.preventDefault()} />",
+        "good": "<input name=\"otp\" autoComplete=\"one-time-code\" inputMode=\"numeric\" />"
+      }
+    },
+    {
+      "id": "focus-outline-removed",
+      "severity": "medium",
+      "files": "\\.(css|scss|less|html?|[jt]sx|vue|svelte|astro)$",
+      "match": ":focus\\s*\\{[^}]{0,200}outline\\s*:\\s*(none|0)\\b|(?<!\\bfocus(-visible|-within)?:(ring|outline|border|shadow|bg|underline)-[^\"'`\\n]{0,200})(^|[\\s\"'`])focus:outline-(none|hidden)\\b(?![^\"'`\\n]{0,200}\\bfocus(-visible|-within)?:(ring|outline|border|shadow|bg|underline)-)",
+      "unless": "focus-visible",
+      "message": "Focus outline removed with no visible replacement (no :focus-visible, no focus ring/border): keyboard users cannot see where they are (WCAG 2.4.7).",
+      "fix": "Style :focus-visible (or Tailwind focus-visible:outline-2 focus-visible:outline-offset-2) with a 2px ring at 3:1 contrast.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/styles/globals.css",
+        "bad": "button:focus { outline: none; }",
+        "good": "button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }"
+      }
+    },
+    {
+      "id": "role-button-not-focusable",
+      "severity": "medium",
+      "files": "\\.(html?|[jt]sx|vue|svelte|astro)$",
+      "match": "<(div|span|li|p|td|img|svg)\\b(?=(?:=>|[^>]){0,300}\\brole=[\"'{]+(button|link|checkbox|switch|tab|menuitem|option)[\"'}])(?!(?:=>|[^>]){0,300}(\\btab[iI]ndex=|\\{\\s*\\.\\.\\.|aria-disabled|v-bind=))(?:=>|[^>]){0,300}>",
+      "message": "Element given an interactive role but no tabindex: screen readers announce a button/link that keyboard users can never reach.",
+      "fix": "Use the native element (<button type=\"button\">, <a href>). If impossible: tabIndex={0} plus Enter/Space handling (and arrows for tab/option inside a composite).",
+      "see": "aria-patterns-focus.md",
+      "examples": {
+        "path": "src/components/Chip.tsx",
+        "bad": "<span role=\"button\" className=\"chip\" onClick={remove}>×</span>",
+        "good": "<button type=\"button\" className=\"chip\" onClick={remove} aria-label={t(\"remove\")}>×</button>"
+      }
+    },
+    {
+      "id": "aria-label-on-generic",
+      "severity": "low",
+      "files": "\\.(html?|[jt]sx|vue|svelte|astro)$",
+      "match": "<(div|span|p)\\b(?!(?:=>|[^>]){0,300}(\\brole=|\\{\\s*\\.\\.\\.|v-bind=))(?:=>|[^>]){0,300}\\saria-label=",
+      "message": "aria-label on a div/span/p without a role: naming a generic element is prohibited in ARIA 1.2, so most screen readers never speak it.",
+      "fix": "Put the text in the content (visually hidden if needed), or give the element a real role (region with a heading, img, group) that allows a name.",
+      "see": "aria-patterns-focus.md",
+      "examples": {
+        "path": "src/components/Rating.tsx",
+        "bad": "<div className=\"stars\" aria-label=\"4 out of 5 stars\">★★★★☆</div>",
+        "good": "<div className=\"stars\" role=\"img\" aria-label=\"4 out of 5 stars\">★★★★☆</div>"
+      }
+    }
+  ]
+}

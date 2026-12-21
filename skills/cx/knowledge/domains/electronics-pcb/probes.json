@@ -1,0 +1,187 @@
+{
+  "domain": "electronics-pcb",
+  "probes": [
+    {
+      "id": "kicad-zero-fab-limits",
+      "severity": "medium",
+      "files": "\\.kicad_pro$",
+      "when": "net_settings",
+      "match": "\\\"(clearance|track_width|diff_pair_gap|diff_pair_width|via_drill)\\\"\\s*:\\s*0(\\.0[0-8]\\d*)?\\s*[,}\\r\\n]",
+      "message": "A net class allows clearance, track width or via drill under 0.09 mm: DRC passes copper JLC and most fabs cannot make, or charge extra for.",
+      "fix": "Set net classes from the fab page with margin (JLC 1-2 layer: 0.10/0.10 mm minimum, design at 0.15; via 0.3/0.6 mm) and re-run DRC.",
+      "see": "kicad-fab-assembly.md",
+      "examples": {
+        "path": "hw/board.kicad_pro",
+        "bad": "{\n  \"net_settings\": {\n    \"classes\": [\n      {\n        \"name\": \"Default\",\n        \"clearance\": 0.05,\n        \"track_width\": 0.2\n      }\n    ]\n  }\n}",
+        "good": "{\n  \"net_settings\": {\n    \"classes\": [\n      {\n        \"name\": \"Default\",\n        \"clearance\": 0.15,\n        \"track_width\": 0.2\n      }\n    ]\n  }\n}"
+      }
+    },
+    {
+      "id": "kicad-unannotated-symbol",
+      "severity": "medium",
+      "files": "\\.kicad_sch$",
+      "match": "\\(property\\s+\\\"Reference\\\"\\s+\\\"[A-Z]{1,4}\\?\\\"",
+      "message": "Unannotated symbol (U?, R?): PCB update, BOM and pick-and-place files cannot reference it, so the part goes missing from assembly.",
+      "fix": "Annotate the schematic (Tools > Annotate) before updating the PCB and exporting BOM/CPL.",
+      "see": "kicad-fab-assembly.md",
+      "examples": {
+        "path": "hw/power.kicad_sch",
+        "bad": "(symbol (lib_id \"Device:R\") (at 50 50 0)\n  (property \"Reference\" \"R?\" (at 52 48 0))\n  (property \"Value\" \"10k\" (at 52 52 0)))",
+        "good": "(symbol (lib_id \"Device:R\") (at 50 50 0)\n  (property \"Reference\" \"R12\" (at 52 48 0))\n  (property \"Value\" \"10k\" (at 52 52 0)))"
+      }
+    },
+    {
+      "id": "usbc-cc-shared-resistor",
+      "severity": "medium",
+      "files": "^(?!(.*/)?src/skidl/).*\\.py$",
+      "when": "(^|\\n)\\s{0,4}(from skidl import|import skidl\\b)",
+      "match": "\\[\\s*['\\\"]CC1[ ,]{1,3}CC2['\\\"]\\s*\\]|\\[\\s*['\\\"]CC1['\\\"]\\s*,\\s*['\\\"]CC2['\\\"]\\s*\\]",
+      "message": "USB-C CC1 and CC2 tied to one net: C-to-C chargers see a wrong termination and do not supply 5 V.",
+      "fix": "Give CC1 and CC2 each their own 5.1 kohm pull-down to GND (two resistors, two nets).",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "hw/usb_power.py",
+        "bad": "from skidl import *\nusb = Part('Connector', 'USB_C_Receptacle_USB2.0', footprint='X')\ncc = Net('CC')\ncc += usb['CC1', 'CC2']\nr = Part('Device', 'R', value='5.1k', footprint='R_0603')\ncc & r & gnd",
+        "good": "from skidl import *\nusb = Part('Connector', 'USB_C_Receptacle_USB2.0', footprint='X')\nr1, r2 = 2 * Part('Device', 'R', value='5.1k', dest=TEMPLATE, footprint='R_0603')\nusb['CC1'] & r1 & gnd\nusb['CC2'] & r2 & gnd"
+      }
+    },
+    {
+      "id": "skidl-netlist-without-erc",
+      "severity": "low",
+      "files": "^(?!(.*/)?src/skidl/).*\\.py$",
+      "when": "(^|\\n)\\s{0,4}(from skidl import|import skidl\\b)",
+      "match": "\\bgenerate_netlist\\(",
+      "unless": "\\bERC\\(",
+      "message": "Netlist generated without running ERC: unconnected pins and undriven power nets reach the layout unnoticed.",
+      "fix": "Call ERC() before generate_netlist(), set net.drive = POWER on supply nets, and read every warning.",
+      "see": "circuits-as-code.md",
+      "examples": {
+        "path": "hw/main.py",
+        "bad": "from skidl import *\ndivider(vin, vout, gnd)\ngenerate_netlist(tool=KICAD10)",
+        "good": "from skidl import *\ndivider(vin, vout, gnd)\nERC()\ngenerate_netlist(tool=KICAD10)"
+      }
+    },
+    {
+      "id": "skidl-part-without-footprint",
+      "severity": "low",
+      "files": "^(?!(.*/)?src/skidl/).*\\.py$",
+      "when": "(^|\\n)\\s{0,4}(from skidl import|import skidl\\b)",
+      "match": "\\bPart\\(\\s*['\\\"][^'\\\"\\n]+['\\\"]\\s*,\\s*['\\\"][^'\\\"\\n]+['\\\"]\\s*\\)",
+      "unless": "\\.footprint\\s*=|empty_footprint_handler",
+      "message": "SKiDL parts created without footprints: the netlist imports into KiCad with nothing to place.",
+      "fix": "Pass footprint='Lib:Footprint' to each Part (or set part.footprint) using the package you will order.",
+      "see": "circuits-as-code.md",
+      "examples": {
+        "path": "hw/led.py",
+        "bad": "from skidl import *\nr = Part('Device', 'R')\nd = Part('Device', 'LED')",
+        "good": "from skidl import *\nr = Part('Device', 'R', footprint='Resistor_SMD:R_0603_1608Metric')\nd = Part('Device', 'LED', footprint='LED_SMD:LED_0603_1608Metric')"
+      }
+    },
+    {
+      "id": "esp32-flash-pin-used",
+      "severity": "high",
+      "files": "\\.ya?ml$",
+      "when": "board:\\s*(esp32dev|nodemcu-32s|esp32doit-devkit-v1|esp-wrover-kit|lolin32|wemos_d1_mini32|az-delivery-devkit-v4)\\b|variant:\\s*esp32\\s*$",
+      "match": "^\\s*(-\\s*)?(pin|number):\\s*GPIO(6|7|8|9|10|11)\\b",
+      "message": "GPIO6-11 are wired to the SPI flash on classic ESP32 modules: using them crashes the chip or corrupts flash.",
+      "fix": "Move the signal to a free GPIO (check the module's pin table); never route GPIO6-11 on WROOM/WROVER boards.",
+      "see": "MODULE.md#failure-catalog",
+      "examples": {
+        "path": "esphome/garage.yaml",
+        "bad": "esp32:\n  board: esp32dev\nbinary_sensor:\n  - platform: gpio\n    pin: GPIO9\n    name: Door",
+        "good": "esp32:\n  board: esp32dev\nbinary_sensor:\n  - platform: gpio\n    pin: GPIO27\n    name: Door"
+      }
+    },
+    {
+      "id": "esp32-adc2-with-wifi",
+      "severity": "medium",
+      "files": "\\.ya?ml$",
+      "when": "(board:\\s*(esp32dev|nodemcu-32s|esp32doit-devkit-v1|esp-wrover-kit|lolin32|wemos_d1_mini32|az-delivery-devkit-v4)\\b|variant:\\s*esp32\\s*$)[\\s\\S]{0,3000}^wifi:",
+      "match": "platform:\\s*adc\\s*\\n\\s*pin:\\s*GPIO(0|2|4|12|13|14|15|25|26|27)\\b",
+      "message": "ADC2 pin used on a classic ESP32 with Wi-Fi: ADC2 is unavailable while Wi-Fi runs, so readings fail or freeze.",
+      "fix": "Move the analog input to an ADC1 pin (GPIO32-39 on classic ESP32) and keep the divider within the ADC range.",
+      "see": "MODULE.md#failure-catalog",
+      "examples": {
+        "path": "esphome/tank.yaml",
+        "bad": "esp32:\n  board: esp32dev\nwifi:\n  ssid: !secret ssid\nsensor:\n  - platform: adc\n    pin: GPIO26\n    name: Level",
+        "good": "esp32:\n  board: esp32dev\nwifi:\n  ssid: !secret ssid\nsensor:\n  - platform: adc\n    pin: GPIO34\n    name: Level"
+      }
+    },
+    {
+      "id": "jlc-bom-without-lcsc",
+      "severity": "medium",
+      "files": "bom[^/]*\\.csv$",
+      "when": "jlc",
+      "flags": "i",
+      "match": "^\\\"?Comment\\\"?\\s*[,;].{0,200}Designator",
+      "unless": "LCSC|JLCPCB Part",
+      "message": "Assembly BOM has no LCSC part number column: JLCPCB only places matched parts, so lines are left unpopulated or mismatched.",
+      "fix": "Add an LCSC PN field to each symbol and export it as a BOM column (Comment, Designator, Footprint, LCSC PN).",
+      "see": "kicad-fab-assembly.md",
+      "examples": {
+        "path": "fab/jlc/bom.csv",
+        "bad": "Comment,Designator,Footprint\n10k,\"R1,R2\",R_0603",
+        "good": "Comment,Designator,Footprint,LCSC PN\n10k,\"R1,R2\",R_0603,C25804"
+      }
+    },
+    {
+      "id": "kicad-check-without-exit-code",
+      "severity": "medium",
+      "files": "(\\.ya?ml|\\.sh|(^|/)Makefile|\\.mk|\\.toml)$",
+      "match": "kicad-cli\\s+(pcb\\s+drc|sch\\s+erc)\\b(?![^\\n]{0,300}--exit-code-violations)(?![^\\n]{0,300}\\\\\\n[^\\n]{0,300}--exit-code-violations)(?![^\\n]{0,300}\\\\\\n[^\\n]{0,300}\\\\\\n[^\\n]{0,300}--exit-code-violations)",
+      "message": "kicad-cli ERC/DRC in CI without --exit-code-violations returns 0 even with violations, so a broken board passes the pipeline.",
+      "fix": "Add --exit-code-violations (and --schematic-parity for DRC) so the job fails on any violation; keep the report as an artifact.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": ".github/workflows/hw.yml",
+        "bad": "      - run: kicad-cli pcb drc --format json -o drc.json hw/board.kicad_pcb",
+        "good": "      - run: kicad-cli pcb drc --schematic-parity --exit-code-violations --format json -o drc.json hw/board.kicad_pcb"
+      }
+    },
+    {
+      "id": "esp32s3-flash-psram-pin-used",
+      "severity": "high",
+      "files": "\\.ya?ml$",
+      "when": "board:\\s*esp32-s3[\\w-]*|variant:\\s*esp32s3\\b",
+      "match": "^\\s*(-\\s*)?(pin|number):\\s*GPIO(26|27|28|29|30|31|32)\\b",
+      "message": "GPIO26-32 on ESP32-S3 modules are the SPI flash/PSRAM bus: driving them crashes the chip or corrupts flash.",
+      "fix": "Pick another GPIO from the module pin table; on octal-PSRAM modules (N8R8, N16R8) also avoid GPIO33-37.",
+      "see": "MODULE.md#failure-catalog",
+      "examples": {
+        "path": "esphome/s3-panel.yaml",
+        "bad": "esp32:\n  board: esp32-s3-devkitc-1\nswitch:\n  - platform: gpio\n    pin: GPIO28\n    name: Relay",
+        "good": "esp32:\n  board: esp32-s3-devkitc-1\nswitch:\n  - platform: gpio\n    pin: GPIO4\n    name: Relay"
+      }
+    },
+    {
+      "id": "esp32-gpio12-strap",
+      "severity": "medium",
+      "files": "\\.ya?ml$",
+      "when": "board:\\s*(esp32dev|nodemcu-32s|esp32doit-devkit-v1|esp-wrover-kit|lolin32|wemos_d1_mini32|az-delivery-devkit-v4)\\b|variant:\\s*esp32\\s*$",
+      "match": "^\\s*(-\\s*)?(pin|number):\\s*GPIO12\\b",
+      "message": "GPIO12 (MTDI) on classic ESP32 is a strapping pin: held high at reset it selects 1.8 V flash and 3.3 V-flash modules fail to boot.",
+      "fix": "Use a non-strapping GPIO; if GPIO12 must be used, ensure nothing pulls it high at reset or burn the flash-voltage eFuse deliberately.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "esphome/pump.yaml",
+        "bad": "esp32:\n  board: esp32dev\noutput:\n  - platform: gpio\n    pin: GPIO12\n    id: pump",
+        "good": "esp32:\n  board: esp32dev\noutput:\n  - platform: gpio\n    pin: GPIO25\n    id: pump"
+      }
+    },
+    {
+      "id": "kicad-critical-check-ignored",
+      "severity": "high",
+      "files": "\\.kicad_pro$",
+      "when": "rule_severities",
+      "match": "\\\"(clearance|shorting_items|unconnected_items|hole_clearance|copper_edge_clearance|track_width|annular_width|tracks_crossing|items_not_allowed|hole_near_hole|drill_out_of_range)\\\"\\s*:\\s*\\\"ignore\\\"",
+      "message": "A copper-level DRC check is set to ignore: shorts, opens or edge/drill violations reach the fab with a green DRC.",
+      "fix": "Set it back to error; silence single items with a commented exclusion, or narrow a .kicad_dru rule instead of the whole check.",
+      "see": "kicad-fab-assembly.md",
+      "examples": {
+        "path": "hw/board.kicad_pro",
+        "bad": "{\n  \"board\": {\n    \"design_settings\": {\n      \"rule_severities\": {\n        \"clearance\": \"ignore\",\n        \"silk_overlap\": \"ignore\"\n      }\n    }\n  }\n}",
+        "good": "{\n  \"board\": {\n    \"design_settings\": {\n      \"rule_severities\": {\n        \"clearance\": \"error\",\n        \"silk_overlap\": \"ignore\"\n      }\n    }\n  }\n}"
+      }
+    }
+  ]
+}

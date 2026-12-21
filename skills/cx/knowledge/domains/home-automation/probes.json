@@ -1,0 +1,158 @@
+{
+  "domain": "home-automation",
+  "probes": [
+    {
+      "id": "esphome-api-without-encryption",
+      "severity": "medium",
+      "files": "\\.ya?ml$",
+      "when": "(^|\\n)esphome:\\s*\\n",
+      "match": "^api:[ \\t]*(\\{\\s*\\}|\\{\\s*reboot_timeout[^}\\n]*\\})?[ \\t]*$",
+      "unless": "^\\s+encryption:|encryption\\s*:\\s*\\{|dashboard_import:|name_add_mac_suffix:\\s*true",
+      "message": "ESPHome native API without encryption: anyone on the LAN can read sensors and switch relays on this device.",
+      "fix": "Add api: encryption: key: !secret <device>_api_key (32-byte base64, unique per device) and enter it in the HA ESPHome integration.",
+      "see": "esphome-mqtt-zigbee2mqtt.md",
+      "examples": {
+        "path": "esphome/garage.yaml",
+        "bad": "esphome:\n  name: garage\napi:\nota:\n  - platform: esphome\n    \u0070assword: !secret ota",
+        "good": "esphome:\n  name: garage\napi:\n  encryption:\n    key: !secret garage_api_key\nota:\n  - platform: esphome\n    \u0070assword: !secret ota"
+      }
+    },
+    {
+      "id": "esphome-ota-without-password",
+      "severity": "medium",
+      "files": "\\.ya?ml$",
+      "when": "(^|\\n)esphome:\\s*\\n",
+      "match": "^ota:[ \\t]*\\n(\\s+-\\s*platform:\\s*esphome[ \\t]*\\n(?![ \\t]+password:)|(?![ \\t]+\\S))",
+      "unless": "dashboard_import:|name_add_mac_suffix:\\s*true",
+      "message": "ESPHome OTA without a password: any host on the network can flash new firmware onto this device and take over its relays.",
+      "fix": "Under ota: - platform: esphome add a per-device password taken from secrets.yaml via !secret; keep api encryption on as well.",
+      "see": "esphome-mqtt-zigbee2mqtt.md",
+      "examples": {
+        "path": "esphome/plug.yaml",
+        "bad": "esphome:\n  name: plug\nota:\n  - platform: esphome\nlogger:",
+        "good": "esphome:\n  name: plug\nota:\n  - platform: esphome\n    \u0070assword: !secret plug_ota\nlogger:"
+      }
+    },
+    {
+      "id": "esphome-literal-credential",
+      "severity": "high",
+      "files": "\\.ya?ml$",
+      "when": "(^|\\n)esphome:\\s*\\n",
+      "match": "^\\s+(password|key):\\s*[\"']?(?![!$])[^\\s\"'#{][^\\n\"']{7,}[\"']?\\s*$",
+      "message": "Wi-Fi password, OTA password or API key written literally in ESPHome YAML: it leaks through git, backups and shared configs.",
+      "fix": "Move it to secrets.yaml and reference it with !secret name; keep secrets.yaml out of git; rotate the leaked value.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "esphome/kitchen.yaml",
+        "bad": "esphome:\n  name: kitchen\nwifi:\n  ssid: !secret wifi_ssid\n  \u0070assword: \"not-a-real-pass\"",
+        "good": "esphome:\n  name: kitchen\nwifi:\n  ssid: !secret wifi_ssid\n  \u0070assword: !secret wifi_password"
+      }
+    },
+    {
+      "id": "esphome-time-cover-no-interlock",
+      "severity": "high",
+      "files": "\\.ya?ml$",
+      "when": "(^|\\n)esphome:\\s*\\n",
+      "match": "platform:\\s*time_based",
+      "unless": "interlock:",
+      "message": "Time-based cover drives two relays with no interlock: open and close can be energised together and burn the motor or short the supply.",
+      "fix": "Add interlock: [other] and interlock_wait_time: 500ms on both relay switches, restore_mode: ALWAYS_OFF; use changeover wiring for hard protection.",
+      "see": "esphome-mqtt-zigbee2mqtt.md",
+      "examples": {
+        "path": "esphome/shutter.yaml",
+        "bad": "esphome:\n  name: shutter\nswitch:\n  - platform: gpio\n    pin: GPIO4\n    id: up\n  - platform: gpio\n    pin: GPIO5\n    id: down\ncover:\n  - platform: time_based\n    name: Shutter",
+        "good": "esphome:\n  name: shutter\nswitch:\n  - platform: gpio\n    pin: GPIO4\n    id: up\n    interlock: [down]\n  - platform: gpio\n    pin: GPIO5\n    id: down\n    interlock: [up]\ncover:\n  - platform: time_based\n    name: Shutter"
+      }
+    },
+    {
+      "id": "ha-template-number-no-default",
+      "severity": "medium",
+      "files": "\\.(ya?ml|jinja2?|j2)$",
+      "match": "(states\\([^()\\n]{1,80}\\)|state_attr\\([^()\\n]{1,100}\\)|\\bvalue(_json[\\w.\\[\\]'\"]{0,60})?|trigger\\.(to|from)_state\\.state|states\\.[a-z_]+\\.[a-z0-9_]+\\.state)\\s*\\|\\s*(float|int)\\s*(\\}\\}|\\)|%\\}|[<>=!+*/-])",
+      "when": "states\\(|state_attr\\(|is_state\\(|entity_id:",
+      "message": "Template converts with | float or | int without a default: when the sensor is unavailable or unknown the template errors and the automation stops.",
+      "fix": "Give a default (| float(0), | int(0)) or guard with has_value() and an availability template; never let unavailable become 0 for safety logic.",
+      "see": "ha-automations-yaml.md",
+      "examples": {
+        "path": "packages/energy.yaml",
+        "bad": "value_template: \"{{ states('sensor.solar_w') | float > 100 }}\"",
+        "good": "value_template: \"{{ states('sensor.solar_w') | float(0) > 100 }}\""
+      }
+    },
+    {
+      "id": "ha-template-states-object-access",
+      "severity": "low",
+      "files": "\\.(ya?ml|jinja2?|j2)$",
+      "match": "\\bstates\\.[a-z_]+\\.[a-z0-9_]+\\.(state|attributes)\\b",
+      "message": "Template reads states.<domain>.<id>.state directly: it raises an error when the entity is missing or not loaded yet (startup).",
+      "fix": "Use states('domain.id'), state_attr('domain.id', 'attr') and is_state(...), which return unknown/None instead of failing.",
+      "see": "ha-automations-yaml.md",
+      "examples": {
+        "path": "automations.yaml",
+        "bad": "condition: template\nvalue_template: \"{{ states.sensor.outdoor_temp.state | float(0) < 5 }}\"",
+        "good": "condition: template\nvalue_template: \"{{ states('sensor.outdoor_temp') | float(0) < 5 }}\""
+      }
+    },
+    {
+      "id": "ha-motion-delay-mode-single",
+      "severity": "medium",
+      "files": "(automations?|packages/[^/]+|blueprints/.+)\\.ya?ml$",
+      "match": "(motion|occupancy|presence)[^\\n]{0,80}\\n[\\s\\S]{0,600}?^\\s*-?\\s*delay:",
+      "flags": "i",
+      "unless": "^\\s*mode:\\s*(restart|queued|parallel)\\b",
+      "message": "Motion automation waits with delay in the default single mode: new motion is dropped while it waits, so lights switch off on people still in the room.",
+      "fix": "Use mode: restart, or replace the delay with wait_for_trigger on the sensor turning off for N minutes (with a timeout).",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "automations.yaml",
+        "bad": "- id: hall\n  alias: Hall motion\n  triggers:\n    - trigger: state\n      entity_id: binary_sensor.hall_motion\n      to: 'on'\n  actions:\n    - action: light.turn_on\n      target: { entity_id: light.hall }\n    - delay: '00:02:00'\n    - action: light.turn_off\n      target: { entity_id: light.hall }",
+        "good": "- id: hall\n  alias: Hall motion\n  mode: restart\n  triggers:\n    - trigger: state\n      entity_id: binary_sensor.hall_motion\n      to: 'on'\n  actions:\n    - action: light.turn_on\n      target: { entity_id: light.hall }\n    - delay: '00:02:00'\n    - action: light.turn_off\n      target: { entity_id: light.hall }"
+      }
+    },
+    {
+      "id": "mqtt-discovery-without-unique-id",
+      "severity": "medium",
+      "files": "\\.(py|m?[jt]s|c|cc|cpp|ino|h|go|ya?ml|json)$",
+      "match": "[\"'\\x60]homeassistant/[\\w\\x24{}.+-]+/[^\"'\\x60\\n]{0,80}/config[\"'\\x60]",
+      "unless": "unique_id|uniq_id",
+      "message": "MQTT discovery config published without unique_id: HA cannot attach the entity to a device or let users rename it, and duplicates appear.",
+      "fix": "Add a stable unique_id (uniq_id) per entity, plus a device block (dev with ids) and origin (o); prefer one device-discovery message.",
+      "see": "esphome-mqtt-zigbee2mqtt.md",
+      "examples": {
+        "path": "firmware/src/discovery.cpp",
+        "bad": "mqtt.publish(\"homeassistant/sensor/boiler01/temp/config\", \"{\\\"name\\\":\\\"Temp\\\",\\\"stat_t\\\":\\\"boiler01/temp\\\"}\");",
+        "good": "mqtt.publish(\"homeassistant/sensor/boiler01/temp/config\", \"{\\\"name\\\":\\\"Temp\\\",\\\"uniq_id\\\":\\\"boiler01_temp\\\",\\\"stat_t\\\":\\\"boiler01/temp\\\"}\");"
+      }
+    },
+    {
+      "id": "mqtt-discovery-not-resent-on-birth",
+      "severity": "medium",
+      "files": "\\.(py|m?[jt]s|c|cc|cpp|ino|go)$",
+      "match": "[\"'\\x60]homeassistant/[\\w\\x24{}.+-]+/[^\"'\\x60\\n]{0,80}/config[\"'\\x60]",
+      "unless": "homeassistant/status|retain\\s*[=:]\\s*(True|true|1)\\b|,\\s*true\\s*\\)|retained",
+      "message": "Discovery is published once, neither retained nor re-sent on HA birth: after HA restarts, these entities disappear or stay unavailable.",
+      "fix": "Subscribe to homeassistant/status and re-publish discovery (random 1-5 s delay) when it says online; set an availability topic with LWT.",
+      "see": "esphome-mqtt-zigbee2mqtt.md",
+      "examples": {
+        "path": "bridge/ha.py",
+        "bad": "client.publish(\"homeassistant/sensor/boiler01/temp/config\", json.dumps(cfg))",
+        "good": "client.subscribe(\"homeassistant/status\")\nclient.publish(\"homeassistant/sensor/boiler01/temp/config\", json.dumps(cfg))"
+      }
+    },
+    {
+      "id": "ha-forwarded-without-trusted-proxies",
+      "severity": "medium",
+      "files": "(^|/)configuration\\.ya?ml$|(^|/)packages/[^/]+\\.ya?ml$",
+      "match": "^\\s*use_x_forwarded_for:\\s*true\\b",
+      "unless": "trusted_proxies:",
+      "message": "use_x_forwarded_for is on without trusted_proxies: HA rejects proxied requests (400) and the client IP used for bans cannot be trusted.",
+      "fix": "Under http: list the reverse proxy addresses in trusted_proxies (only those), keep ip_ban_enabled, and never expose 8123 directly.",
+      "see": "MODULE.md#failure-catalog",
+      "examples": {
+        "path": "configuration.yaml",
+        "bad": "http:\n  use_x_forwarded_for: true",
+        "good": "http:\n  use_x_forwarded_for: true\n  trusted_proxies:\n    - 172.30.33.0/24"
+      }
+    }
+  ]
+}

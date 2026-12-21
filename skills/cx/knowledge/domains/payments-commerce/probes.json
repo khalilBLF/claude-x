@@ -1,0 +1,189 @@
+{
+  "domain": "payments-commerce",
+  "probes": [
+    {
+      "id": "webhook-json-before-verify",
+      "severity": "high",
+      "files": "\\.(m?[jt]s)$",
+      "when": "constructEvent|webhook",
+      "match": "app\\.use\\(\\s*(express\\.json|bodyParser\\.json)\\(\\s*\\)\\s*\\)",
+      "unless": "express\\.raw\\(|bodyParser\\.raw\\(|verify\\s*:\\s*\\(",
+      "message": "JSON body parser runs on every route before the webhook, so the raw bytes Stripe signed are gone and verification fails or is skipped.",
+      "fix": "Mount express.raw({ type: 'application/json' }) on the webhook route before express.json(), and verify the signature on req.body (a Buffer).",
+      "see": "webhooks-idempotency.md",
+      "examples": {
+        "path": "src/server.ts",
+        "bad": "app.use(express.json());\napp.post('/webhook', (req, res) => { stripe.webhooks.constructEvent(req.body, sig, secret); });",
+        "good": "app.post('/webhook', express.raw({ type: 'application/json' }), (req, res) => { stripe.webhooks.constructEvent(req.body, sig, secret); });\napp.use(express.json());"
+      }
+    },
+    {
+      "id": "webhook-no-signature-check",
+      "severity": "high",
+      "files": "\\.(m?[jt]s|py)$",
+      "when": "webhook",
+      "flags": "i",
+      "match": "\\b(?:event|payload|data|body|evt|notification)\\s*=\\s*(?:await\\s+)?(?:req|request)\\.(?:body\\b|json\\(\\)|get_json\\(\\)|json\\b)|json\\.loads\\(\\s*request\\.(?:body|data|get_data\\(\\))|(?:const|let|var)\\s*\\{[^}\\n]{0,80}\\btype\\b[^}\\n]{0,80}\\}\\s*=\\s*(?:await\\s+)?(?:req\\.body|req\\.json\\(\\)|request\\.json\\(\\))",
+      "unless": "constructEvent|construct_event|parse_event_notification|parseEventNotification|verify_?[sS]ignature|verifyWebhook|validateWebhook|webhooks\\.unmarshal|timingSafeEqual|compare_digest|hmac\\.|createHmac|new\\s+Webhook\\(|\\.Webhook\\(|standardwebhooks|svix",
+      "message": "Webhook handler trusts the request body without checking its signature: anyone who finds the URL can mark orders paid.",
+      "fix": "Verify the provider signature (Stripe constructEvent, Chargily HMAC-SHA256 with timingSafeEqual) on the raw body before reading any field.",
+      "see": "webhooks-idempotency.md",
+      "examples": {
+        "path": "app/api/webhooks/route.ts",
+        "bad": "export async function POST(req) {\n  const event = await req.json();\n  if (event.type === 'checkout.paid') await markPaid(event.data.id);\n}",
+        "good": "export async function POST(req) {\n  const raw = await req.text();\n  const event = verifySignature(raw, req.headers.get('signature'));\n  if (event.type === 'checkout.paid') await markPaid(event.data.id);\n}"
+      }
+    },
+    {
+      "id": "fulfil-on-success-redirect",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|py|php|rb)$",
+      "match": "(get|route|app\\.\\w+|router\\.\\w+)\\(\\s*['\"`][^'\"`\\n]{0,60}(success|thank-?you|return)[^'\"`\\n]{0,40}['\"`][\\s\\S]{0,300}?(markPaid|mark_paid|fulfil\\w*\\(|fulfill\\w*\\(|status\\s*[:=]\\s*['\"]paid['\"])",
+      "flags": "i",
+      "when": "session_id|checkout|payment",
+      "unless": "retrieve\\(|sessions\\.retrieve|webhook|payment_status\\s*===?\\s*['\"]paid",
+      "message": "Order is fulfilled on the success redirect: users who close the tab are charged but never fulfilled, and the URL can be replayed.",
+      "fix": "Fulfil from the verified webhook (or a server-side fetch of the session); the success page only polls order status.",
+      "see": "MODULE.md#failure-catalog",
+      "examples": {
+        "path": "src/routes/checkout.ts",
+        "bad": "router.get('/checkout/success', async (req, res) => {\n  const id = req.query.session_id;\n  await markPaid(id);\n  res.render('thanks');\n});",
+        "good": "router.get('/checkout/success', async (req, res) => {\n  const s = await stripe.checkout.sessions.retrieve(req.query.session_id);\n  res.render('thanks', { pending: s.payment_status !== 'paid' });\n});"
+      }
+    },
+    {
+      "id": "float-money",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|py)$",
+      "match": "\\b(price|amount|total|subtotal|tax)\\w*\\s*[*]\\s*\\d+\\.\\d+|parseFloat\\(\\s*[\\w.]*(price|amount|total)|toFixed\\(2\\)\\s*\\*",
+      "flags": "i",
+      "unless": "Decimal|dinero|big\\.js|currency\\.js|minor|cents|_centimes|Math\\.round\\(",
+      "message": "Money computed with binary floats: totals drift by a minor unit and refunds stop matching charges.",
+      "fix": "Store and compute integer minor units (or Decimal), round once with an explicit rule, allocate remainders.",
+      "see": "MODULE.md#failure-catalog",
+      "examples": {
+        "path": "src/cart.ts",
+        "bad": "const total = price * 1.19;",
+        "good": "const totalCents = Math.round(priceCents * 119 / 100);"
+      }
+    },
+    {
+      "id": "stock-read-then-write",
+      "severity": "high",
+      "files": "\\.(m?[jt]s|py)$",
+      "match": "(stock|inventory|quantity|qty)\\w*\\s*(-=|=\\s*[\\w.]*(stock|inventory|quantity|qty)\\w*\\s*-)\\s*[\\w.]+[\\s\\S]{0,200}?\\.(save|update|commit|flush)\\(|\\.update\\(\\s*\\{[\\s\\S]{0,200}?\\b(stock|inventory|quantity|qty)\\w*\\s*:\\s*[\\w.]*\\.(stock|inventory|quantity|qty)\\w*\\s*-\\s*[\\w.]+",
+      "flags": "i",
+      "unless": "SELECT[^;]{0,200}FOR UPDATE|select_for_update|with_for_update|F\\(['\"](stock|quantity|qty)|\\$inc|decrement\\(|decrement\\s*:|quantity\\s*-\\s*\\$|stock\\s*-\\s*\\$|WHERE[^;]{0,80}(stock|quantity)\\s*>=",
+      "message": "Stock is read, reduced in app code and saved back: two concurrent checkouts both pass the check and oversell the last item.",
+      "fix": "Decrement in one conditional statement (UPDATE ... SET qty = qty - $1 WHERE id = $2 AND qty >= $1) and treat 0 rows as sold out.",
+      "see": "MODULE.md#failure-catalog",
+      "examples": {
+        "path": "src/orders/service.ts",
+        "bad": "const p = await repo.findOne(id);\nif (p.stock < n) throw new Error('sold out');\np.stock -= n;\nawait repo.save(p);",
+        "good": "const r = await db.query('UPDATE products SET stock = stock - $1 WHERE id = $2 AND stock >= $1', [n, id]);\nif (r.rowCount === 0) throw new Error('sold out');"
+      }
+    },
+    {
+      "id": "payment-call-no-idempotency",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s|py)$",
+      "match": "\\.(?:paymentIntents|refunds|payouts|transfers|charges)\\.create\\(\\s*\\{(?:(?!idempotency)[\\s\\S]){0,700}?\\}\\s*\\)|\\b(?:PaymentIntent|Refund|Payout|Transfer|Charge)\\.create(?:_async)?\\((?!\\s*\\*\\*)(?:(?!idempotency)[\\s\\S]){0,700}?(?:\\n[ \\t]*\\)|\\)[ \\t]*$)|\\.(?:payment_intents|refunds|payouts|transfers|charges)\\.create(?:_async)?\\(\\s*params\\s*=(?:(?!idempotency)[\\s\\S]){0,700}?(?:\\n[ \\t]*\\)|\\)[ \\t]*$)",
+      "message": "Money-moving Stripe call without your own idempotency key: a job rerun or a retry after a timeout charges, refunds or pays out twice.",
+      "fix": "Pass a key derived from your own row (refund id, order id + version): idempotencyKey in JS, idempotency_key in Python. SDK auto-retry keys do not cover your own retries.",
+      "see": "webhooks-idempotency.md",
+      "examples": {
+        "path": "src/pay.ts",
+        "bad": "await stripe.refunds.create({ payment_intent: pi, amount, metadata: { order: id } });",
+        "good": "await stripe.refunds.create({ payment_intent: pi, amount, metadata: { order: id } }, { idempotencyKey: `refund:${refund.id}` });"
+      }
+    },
+    {
+      "id": "live-key-in-source",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|py|php|rb|go|java|kt|cs|ya?ml|toml|json)$",
+      "match": "\\b(?:sk_live_|rk_live_)(?![0-9A-Za-z]*(?:[Xx]{6}|0{8}|[Ee]xample|EXAMPLE|[Yy]our|YOUR|[Pp]laceholder|PLACEHOLDER|[Dd]ummy|DUMMY|[Ff]ake|FAKE))[0-9A-Za-z]{10,}",
+      "tests": true,
+      "message": "A live secret key is committed: anyone with the repository can charge, refund and read customers.",
+      "fix": "Revoke and roll the key in the dashboard now, load it from the environment, and enable secret scanning.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "config/stripe.ts",
+        "bad": "export const key = 'sk_l\u0069ve_51Habcdefghijklmnop';",
+        "good": "export const key = process.env.STRIPE_SECRET_KEY;"
+      }
+    },
+    {
+      "id": "meter-event-no-identifier",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s|py)$",
+      "match": "(meterEvents|meter_events|MeterEvent)\\.create\\(\\s*\\{?[^;]{0,500}?(event_name|eventName)",
+      "unless": "identifier",
+      "message": "Stripe meter event sent without your own identifier: Stripe generates one per request, so every retry bills the usage again.",
+      "fix": "Send identifier derived from your usage row or aggregation window (for example `${customerId}:${meter}:${windowStart}`) and keep a unique key on it.",
+      "see": "usage-credits-agentic.md",
+      "examples": {
+        "path": "src/billing/report-usage.ts",
+        "bad": "await stripe.billing.meterEvents.create({\n  event_name: 'ai_tokens',\n  payload: { stripe_customer_id: c.stripeId, value: String(total) },\n});",
+        "good": "await stripe.billing.meterEvents.create({\n  event_name: 'ai_tokens',\n  identifier: `${c.id}:ai_tokens:${windowStart}`,\n  payload: { stripe_customer_id: c.stripeId, value: String(total) },\n});"
+      }
+    },
+    {
+      "id": "stripe-webhook-tolerance-zero",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|py)$",
+      "match": "\\bconstructEvent(?:Async)?\\([^()\\n]{0,200}(?:\\([^()\\n]{0,80}\\)[^()\\n]{0,120}){0,3},\\s*0\\s*\\)|\\bconstruct_event\\((?:[^\\n]{0,240}\\btolerance\\s*=\\s*0\\b|[^()\\n]{0,240},\\s*0\\s*\\))",
+      "message": "Stripe signature verified with tolerance 0: the timestamp check is skipped, so a captured webhook can be replayed forever.",
+      "fix": "Drop the tolerance argument (library default 300 s) or pass a small positive window; keep event-id dedupe as the second line of defence.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "src/webhooks/stripe.ts",
+        "bad": "const event = stripe.webhooks.constructEvent(req.body, sig, secret, 0);",
+        "good": "const event = stripe.webhooks.constructEvent(req.body, sig, secret);"
+      }
+    },
+    {
+      "id": "client-amount-to-provider",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|py)$",
+      "when": "stripe|paymentIntents|checkout\\.sessions|paypal|chargily|paddle",
+      "match": "\\b(?:amount|unit_amount)\\s*:\\s*(?:Number\\(|parseInt\\(|parseFloat\\(|Math\\.round\\(|BigInt\\()?\\s*(?:(?:req|request|ctx\\.request)\\.body\\b|body\\.(?:amount|price|total|unitAmount)\\b)|\\b(?:amount|unit_amount)\\s*=\\s*(?:int\\(|float\\(|Decimal\\()?\\s*(?:request\\.(?:json|data|form|POST)\\b|body\\s*(?:\\[\\s*['\"]|\\.)(?:amount|price|total))",
+      "message": "Charge amount taken from the request body: a buyer can edit it and pay 1 cent for any order.",
+      "fix": "Send only ids and quantities from the client; load prices from your database and compute the amount server-side before calling the provider.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/routes/pay.ts",
+        "bad": "const pi = await stripe.paymentIntents.create({ amount: req.body.amount, currency: 'eur' });",
+        "good": "const order = await orders.get(req.body.orderId);\nconst pi = await stripe.paymentIntents.create({ amount: Number(order.totalMinor), currency: order.currency });"
+      }
+    },
+    {
+      "id": "card-data-on-server",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|py|php|rb|go|java|kt|cs)$",
+      "match": "\\b(?:req\\.body|request\\.(?:json|form|data|POST|get_json\\(\\))|\\$_POST|params)\\s*(?:\\.|\\[\\s*['\"]|\\.get\\(\\s*['\"])\\s*(?:card_?number|cardNumber|card_no|pan|cvc|cvv2?)\\b|\\{[^}\\n]{0,120}\\b(?:cardNumber|card_number|cvc|cvv2?)\\b[^}\\n]{0,120}\\}\\s*=\\s*(?:await\\s+)?(?:req\\.body|req\\.json\\(\\)|request\\.json\\(\\))|^[ \\t]+(?:card_number|cvc|cvv2?)\\s*:\\s*(?:str|SecretStr|constr\\(|int)\\b",
+      "message": "Raw card number or CVC read on your server: the whole stack enters PCI DSS scope (SAQ D) and a breach exposes cardholder data.",
+      "fix": "Collect cards only in the provider's hosted fields/Checkout/Payment Element and send the resulting token or PaymentMethod id to the server.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/routes/checkout.js",
+        "bad": "const pan = req.body.cardNumber;\nconst cvc = req.body.cvc;",
+        "good": "const paymentMethodId = req.body.paymentMethodId;"
+      }
+    },
+    {
+      "id": "threeds-iframe-sandboxed",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|vue|svelte|html)$",
+      "when": "redirect_to_url|three_d_secure|3ds",
+      "match": "<iframe\\b[^>]{0,300}\\bsandbox\\b|\\.sandbox\\s*=|setAttribute\\(\\s*['\"]sandbox['\"]",
+      "message": "3D Secure challenge rendered in a sandboxed iframe: many issuer ACS pages fail inside sandbox, so authentication and the payment fail.",
+      "fix": "Render the redirect_to_url iframe without the sandbox attribute (or let Stripe.js handle the modal) and allow js.stripe.com and hooks.stripe.com in frame-src.",
+      "see": "risk-sca-disputes.md",
+      "examples": {
+        "path": "src/payments/threeds.ts",
+        "bad": "const f = document.createElement('iframe');\nf.src = pi.next_action.redirect_to_url.url;\nf.sandbox = 'allow-scripts allow-forms';",
+        "good": "const f = document.createElement('iframe');\nf.src = pi.next_action.redirect_to_url.url;\nf.width = '600';"
+      }
+    }
+  ]
+}

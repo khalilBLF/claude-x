@@ -1,0 +1,177 @@
+{
+  "domain": "scripting-automation",
+  "probes": [
+    {
+      "id": "bash-without-errexit",
+      "severity": "low",
+      "files": "\\.(?:sh|bash)$",
+      "match": "^#!\\s*/(?:usr/)?bin/(?:env\\s+)?bash\\b",
+      "unless": "^\\s*set\\s+-[a-zA-Z]*e|^\\s*set\\s+-o\\s+errexit|\\|\\|\\s*(?:abort|die|fatal|error_exit)\\b|trap\\s[^\\n]{0,80}\\bERR\\b",
+      "message": "Bash script without set -e/-o pipefail: a failed step is ignored and later steps run on missing or partial data.",
+      "fix": "Start with set -euo pipefail and a cleanup trap, then check the known -e holes (conditions, local x=$(...), pipelines) explicitly.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "scripts/backup.sh",
+        "bad": "#!/usr/bin/env bash\ntar czf /backup/db.tgz /var/lib/db\nrclone copy /backup remote:",
+        "good": "#!/usr/bin/env bash\nset -euo pipefail\ntar czf /backup/db.tgz /var/lib/db\nrclone copy /backup remote:"
+      }
+    },
+    {
+      "id": "local-masks-exit-status",
+      "severity": "medium",
+      "files": "\\.(?:sh|bash)$",
+      "match": "^\\s*(?:local|export|readonly|declare)\\s+(?:-\\w+\\s+)?\\w+=[\"']?\\$\\((?!\\()",
+      "message": "local/export/readonly x=$(cmd) returns the builtin's status, so cmd's failure is hidden even under set -e.",
+      "fix": "Declare first, assign on the next line: local out; out=$(cmd) (ShellCheck SC2155).",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "lib/deploy.sh",
+        "bad": "get_sha() {\n  local sha=$(git rev-parse HEAD)\n  echo \"$sha\"\n}",
+        "good": "get_sha() {\n  local sha\n  sha=$(git rev-parse HEAD)\n  echo \"$sha\"\n}"
+      }
+    },
+    {
+      "id": "arith-increment-under-errexit",
+      "severity": "medium",
+      "files": "\\.(?:sh|bash)$",
+      "when": "set\\s+-[a-zA-Z]*e|errexit",
+      "match": "^\\s*\\(\\(\\s*\\w+\\s*(?:\\+\\+|--)\\s*\\)\\)\\s*$",
+      "message": "((i++)) evaluates to 0 when i was 0 and returns status 1: under set -e the script exits silently at the first increment.",
+      "fix": "Use i=$((i + 1)) (or ((++i)) only when i starts above 0), or append || true deliberately.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "scripts/count.sh",
+        "bad": "set -euo pipefail\ncount=0\nfor f in *.log; do\n  ((count++))\ndone",
+        "good": "set -euo pipefail\ncount=0\nfor f in *.log; do\n  count=$((count + 1))\ndone"
+      }
+    },
+    {
+      "id": "rm-rf-unguarded-variable",
+      "severity": "high",
+      "files": "\\.(?:sh|bash|ya?ml)$|(^|/)Dockerfile[^/]*$|(^|/)Makefile$",
+      "match": "\\brm\\s+-[a-zA-Z]{0,3}[rR][a-zA-Z]{0,3}\\s+(?:--\\s+)?[\"']?\\$(?!\\{?(?:HOME|PWD|BATS_TEST_TMPDIR|BATS_TMPDIR|RUNNER_TEMP|GITHUB_WORKSPACE)\\b)(?:\\w+|\\{\\w+\\})[\"']?/",
+      "message": "rm -rf \"$DIR/\" with an unguarded variable: if DIR is empty or unset it deletes from / (or the CI runner's root).",
+      "fix": "Guard the expansion: rm -rf -- \"${DIR:?}/\"; also check the canonical path is inside the expected root before deleting.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "scripts/clean.sh",
+        "bad": "rm -rf \"$BUILD_DIR/\"*",
+        "good": "rm -rf -- \"${BUILD_DIR:?}/\"*"
+      }
+    },
+    {
+      "id": "curl-without-fail",
+      "severity": "medium",
+      "files": "\\.(?:sh|bash|ya?ml)$|(^|/)Dockerfile[^/]*$",
+      "match": "^(?!\\s*#)(?![^\\n]{0,200}\\b(?:command\\s+-v|type|which|hash)\\s+curl\\b)[^\\n]{0,200}\\bcurl\\s(?![ \\t]*(?:-V|--version)\\b)(?![^\\n]{0,300}(?:--fail|(?<![\\w-])-[a-zA-Z]{0,6}f|(?<![\\w-])-I\\b|--head|-w\\s|--write-out))[^\\n]{0,300}(?:\\s-o\\s|\\s-O\\b|--output|(?<![&2])>\\s*(?!/dev/null)\\S|\\|\\s*(?:jq|tar|gunzip|python|bash|sh)\\b)",
+      "message": "curl without --fail saves or pipes the body of an HTTP 404/500 and exits 0: the script carries on with an error page as data.",
+      "fix": "Use curl --fail --show-error --silent --location --max-time 30 --retry 3 (short: -fsSL plus timeouts).",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "scripts/fetch.sh",
+        "bad": "curl -sL https://example.com/data.tgz -o data.tgz",
+        "good": "curl -fsSL --max-time 60 --retry 3 https://example.com/data.tgz -o data.tgz"
+      }
+    },
+    {
+      "id": "pipe-download-to-shell",
+      "severity": "high",
+      "files": "\\.(?:sh|bash|ps1|psm1|ya?ml)$|(^|/)Dockerfile[^/]*$",
+      "match": "^(?![ \\t]*#)[^\\n]{0,200}?\\b(?:curl|wget)\\b[^\\n|]{0,300}\\|\\s*(?:sudo\\s+(?:-E\\s+)?)?(?:ba|z|da)?sh\\b|\\b(?:irm|iwr|Invoke-RestMethod|Invoke-WebRequest)\\b[^\\n|]{0,300}\\|\\s*(?:iex|Invoke-Expression)\\b",
+      "message": "Downloaded script piped straight into a shell: an unpinned, unverified installer runs with your privileges on every build.",
+      "fix": "Download a pinned version to a file, verify its sha256 (sha256sum -c / Get-FileHash), then run it; prefer the package manager.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": ".github/workflows/ci.yml",
+        "bad": "      - run: curl -fsSL https://get.example.dev/install.sh | sh",
+        "good": "      - run: |\n          curl -fsSLo install.sh https://get.example.dev/v1.4.2/install.sh\n          echo \"$INSTALL_SHA256  install.sh\" | sha256sum -c -\n          sh install.sh"
+      }
+    },
+    {
+      "id": "http-call-without-timeout",
+      "severity": "medium",
+      "files": "\\.py$",
+      "when": "import requests|from requests",
+      "match": "^(?![ \\t]*(?:#|>>>|\\.\\.\\.))[^\\n]{0,200}?\\brequests\\.(?:get|post|put|patch|delete|head|request)\\((?![^\\n]{0,300}\\btimeout\\s*=|[^)]{0,400}\\btimeout\\s*=)",
+      "message": "requests call without timeout=: requests never times out by default, so one hung server freezes the job (and the next cron run overlaps it).",
+      "fix": "Pass timeout=(connect, read) on every call, e.g. timeout=(5, 30), and retry only idempotent requests with backoff.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "jobs/sync_orders.py",
+        "bad": "import requests\nr = requests.get(API_URL, headers=h)\nr.raise_for_status()",
+        "good": "import requests\nr = requests.get(API_URL, headers=h, timeout=(5, 30))\nr.raise_for_status()"
+      }
+    },
+    {
+      "id": "shell-string-injection",
+      "severity": "high",
+      "files": "\\.(?:py|m?[jt]s|cjs)$",
+      "match": "\\bsubprocess\\.\\w+\\(\\s*(?:f[\"']|[^,\\n]{0,200}(?:\\.format\\(|%\\s*\\(|\\+\\s*\\w))[^\\n]{0,300}shell\\s*=\\s*True|\\bos\\.(?:system|popen)\\(\\s*(?:f[\"']|[^)\\n]{0,200}(?:\\.format\\(|\\+\\s*\\w))|\\bexec(?:Sync)?\\(\\s*`[^`]{0,300}\\$\\{",
+      "message": "Command string built from variables and run through a shell: a filename or input with ; $( ) or quotes runs attacker commands.",
+      "fix": "Pass an argument list without a shell: subprocess.run([\"git\", \"log\", ref], check=True, timeout=60) / execFile('git', ['log', ref]).",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "tools/archive.py",
+        "bad": "subprocess.run(f\"tar czf {out} {src}\", shell=True, check=True)",
+        "good": "subprocess.run([\"tar\", \"czf\", out, src], check=True, timeout=600)"
+      }
+    },
+    {
+      "id": "powershell-invoke-expression",
+      "severity": "high",
+      "files": "\\.(?:ps1|psm1)$",
+      "match": "\\b(?:Invoke-Expression|iex)\\s+(?:[\\$\\(\"])",
+      "message": "Invoke-Expression on a built string, so every quote, ; or $() in the data runs as PowerShell code.",
+      "fix": "Call commands directly with arguments (& $exe @args), use splatting for parameters, and ConvertFrom-Json for data.",
+      "see": "powershell.md",
+      "examples": {
+        "path": "scripts/deploy.ps1",
+        "bad": "Invoke-Expression \"git checkout $Branch\"",
+        "good": "& git checkout -- $Branch"
+      }
+    },
+    {
+      "id": "crlf-in-shell-script",
+      "severity": "medium",
+      "files": "\\.(?:sh|bash)$",
+      "match": "\\r\\n",
+      "message": "Shell script has CRLF line endings: Linux fails with '$'\\r': command not found' or 'bad interpreter: /bin/bash^M'.",
+      "fix": "Convert to LF (dos2unix) and add '*.sh text eol=lf' to .gitattributes so Windows checkouts stay LF.",
+      "see": "MODULE.md#failure-catalog",
+      "examples": {
+        "path": "scripts/run.sh",
+        "bad": "#!/usr/bin/env bash\r\nset -euo pipefail\r\necho ok\r\n",
+        "good": "#!/usr/bin/env bash\nset -euo pipefail\necho ok\n"
+      }
+    },
+    {
+      "id": "cron-percent-unescaped",
+      "severity": "medium",
+      "files": "(^|/)(crontab|[\\w.-]+\\.cron|cron\\.d/[\\w.-]+)$",
+      "match": "^[ \\t]*(?:@[a-z]{3,10}|[\\d*,/-]{1,40}[ \\t]{1,8}[\\d*,/-]{1,40}[ \\t]{1,8}[\\d*,/-]{1,40}[ \\t]{1,8}[\\d*,/-]{1,40}[ \\t]{1,8}[\\d*,/-]{1,40})[ \\t]{1,8}[^\\n#]{0,300}?(?<!\\\\)%",
+      "message": "Unescaped % in a crontab command: cron turns it into a newline, so the command is cut there (e.g. date +%F) and the job silently does something else.",
+      "fix": "Escape it as \\% in the crontab line, or move the command into a script and call the script from cron.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "deploy/backup.cron",
+        "bad": "30 2 * * * /usr/local/bin/backup.sh > /var/log/backup-$(date +%F).log 2>&1",
+        "good": "30 2 * * * /usr/local/bin/backup.sh > /var/log/backup-$(date +\\%F).log 2>&1"
+      }
+    },
+    {
+      "id": "powershell-native-exit-ignored",
+      "severity": "medium",
+      "files": "\\.ps1$",
+      "match": "^[ \\t]*&?[ \\t]*(?:git|npm|npx|pnpm|yarn|docker|dotnet|terraform|tofu|kubectl|az|gh)(?:\\.exe)?[ \\t]+\\w",
+      "unless": "PSNativeCommandUseErrorActionPreference|LASTEXITCODE",
+      "message": "Native commands (git, npm, docker...) fail without stopping PowerShell: the script carries on after a failed build or push and reports success.",
+      "fix": "Set $ErrorActionPreference = 'Stop' and $PSNativeCommandUseErrorActionPreference = $true (PS 7.4+), or check $LASTEXITCODE after each native call.",
+      "see": "powershell.md",
+      "examples": {
+        "path": "scripts/release.ps1",
+        "bad": "$ErrorActionPreference = 'Stop'\nnpm ci\nnpm run build\ngit push origin main",
+        "good": "$ErrorActionPreference = 'Stop'\n$PSNativeCommandUseErrorActionPreference = $true\nnpm ci\nnpm run build\ngit push origin main"
+      }
+    }
+  ]
+}

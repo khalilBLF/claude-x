@@ -1,0 +1,172 @@
+{
+  "domain": "architecture",
+  "probes": [
+    {
+      "id": "django-task-inside-atomic",
+      "severity": "high",
+      "files": "\\.py$",
+      "match": "^([ \\t]*)with\\s+transaction\\.atomic\\([^)\\n]{0,80}\\)\\s*:[^\\n]{0,200}\\n(?:\\1[ \\t][ \\t]{0,40}\\S[^\\n]{0,200}\\n|[ \\t]{0,40}\\n){0,25}?\\1[ \\t][^\\n]{0,200}?(\\.delay\\(|\\.apply_async\\(|\\.send\\(|send_mail\\(|requests\\.(get|post|put|patch)\\(|httpx\\.(get|post))",
+      "unless": "on_commit",
+      "message": "Task enqueue or external call inside transaction.atomic(): the worker can run before COMMIT (sees no row), and a rollback cannot unsend it.",
+      "fix": "Defer side effects with transaction.on_commit(lambda: task.delay(id)), or write an outbox row in the transaction and publish from a relay.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "orders/services.py",
+        "bad": "def confirm(order):\n    with transaction.atomic():\n        order.status = 'confirmed'\n        order.save()\n        create_shipment.delay(order.id)",
+        "good": "def confirm(order):\n    with transaction.atomic():\n        order.status = 'confirmed'\n        order.save()\n        transaction.on_commit(lambda: create_shipment.delay(order.id))"
+      }
+    },
+    {
+      "id": "external-call-inside-db-transaction",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s)$",
+      "match": "^([ \\t]*)(?![ \\t])[^\\n]{0,80}(?:\\$transaction|\\.transaction)\\(\\s*async\\s*\\(?\\s*\\w*\\s*\\)?\\s*=>\\s*\\{(?:(?!\\n\\1\\}\\))[\\s\\S]){0,800}?\\b(fetch\\(|axios\\.(get|post|put|patch)\\(|\\.add\\(\\s*['\"`]|publish\\(|sendEmail\\(|sendSms\\()",
+      "message": "Network call or queue publish inside a DB transaction: it holds locks and a connection during remote latency, and a rollback cannot undo it.",
+      "fix": "Commit first, then call or publish; when both must happen, insert an outbox row inside the transaction and let a relay publish it.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "src/modules/orders/app/confirm.ts",
+        "bad": "await prisma.$transaction(async (tx) => {\n  await tx.order.update({ where: { id }, data: { status: 'confirmed' } });\n  await fetch(COURIER_URL, { method: 'POST' });\n});",
+        "good": "await prisma.$transaction(async (tx) => {\n  await tx.order.update({ where: { id }, data: { status: 'confirmed' } });\n  await tx.outbox.create({ data: { topic: 'order.confirmed', key: id } });\n});"
+      }
+    },
+    {
+      "id": "tenant-id-from-request-body",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|py|php|rb|go)$",
+      "match": "\\b(req|request|ctx\\.request|\\$request)(\\.|->)(body|json|data|form|input)(\\.get\\(\\s*|\\(\\s*|\\[\\s*|\\.)['\"]?(tenant_?id|tenantId|org_?id|orgId|company_?id|companyId|shop_?id|shopId)\\b",
+      "message": "Tenant id taken from the request body: any user can read or write another tenant's data by changing one field.",
+      "fix": "Derive the tenant from the authenticated session/token server-side and enforce it in the data layer (Postgres RLS or one scoped repository).",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/routes/orders.ts",
+        "bad": "router.post('/orders', async (req, res) => {\n  const tenantId = req.body.tenantId;\n  await orders.create(tenantId, req.body.items);\n});",
+        "good": "router.post('/orders', async (req, res) => {\n  const tenantId = req.auth.tenantId;\n  await orders.create(tenantId, req.body.items);\n});"
+      }
+    },
+    {
+      "id": "cache-key-without-tenant",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s|py)$",
+      "when": "tenant_?[iI]d|tenantId",
+      "match": "\\b(cache|redis|kv)\\.(get|set|setex|setEx|del)\\(\\s*(f?[`'\"])(?![^`'\"\\n]{0,120}[Tt]enant)(users?|orders?|carts?|customers?|invoices?|products?|sessions?|settings|profiles?|accounts?)[:_/.-]",
+      "message": "Cache key in multi-tenant code has no tenant scope: one tenant's cached data is served to another.",
+      "fix": "Prefix every scoped key with the tenant (and user where relevant): `t:${tenantId}:order:${id}`; test cross-tenant reads.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/modules/catalog/infra/cache.ts",
+        "bad": "export const getProduct = (tenantId: string, id: string) => redis.get(`product:${id}`);",
+        "good": "export const getProduct = (tenantId: string, id: string) => redis.get(`t:${tenantId}:product:${id}`);"
+      }
+    },
+    {
+      "id": "retry-without-backoff",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s|py)$",
+      "match": "\\bfor\\s+(attempt|retry|retries|tries|_)\\s+in\\s+range\\(\\s*\\d+\\s*\\)\\s*:[ \\t]*\\n(?:[^\\n]{0,200}\\n){0,2}?[ \\t]+try\\s*:|\\bwhile\\s*\\(\\s*(attempts?|retries|tries)\\w*\\s*(<|<=)\\s*\\w+\\s*\\)",
+      "unless": "sleep|backoff|setTimeout|delay\\(|tenacity|p-retry|retry\\(|wait\\(|jitter",
+      "message": "Retry loop with no wait between attempts: on an outage it hammers the struggling dependency and turns a blip into a retry storm.",
+      "fix": "Exponential backoff with jitter and a cap (tenacity, p-retry, or sleep(base * 2**n * random())), retry only idempotent/transient errors, at one layer only.",
+      "see": "distributed-systems.md",
+      "examples": {
+        "path": "app/clients/courier.py",
+        "bad": "for attempt in range(5):\n    try:\n        return post_label(order)\n    except TransientError:\n        continue",
+        "good": "for attempt in range(5):\n    try:\n        return post_label(order)\n    except TransientError:\n        time.sleep(min(30, 0.5 * 2 ** attempt) * random.random())"
+      }
+    },
+    {
+      "id": "outbox-poll-without-skip-locked",
+      "severity": "medium",
+      "files": "\\.(sql|m?[jt]s|py|go|rb|php|java|kt|cs)$",
+      "flags": "i",
+      "match": "from\\s+[\"`]?outbox[\"`]?\\s[^;]{0,300}?where[^;]{0,200}?(sent_at|published_at|processed_at|dispatched_at)\\s+is\\s+null(?![^;]{0,300}skip\\s+locked)",
+      "message": "Outbox relay reads pending rows without FOR UPDATE SKIP LOCKED: two relay instances publish the same message or block each other.",
+      "fix": "SELECT ... WHERE sent_at IS NULL ORDER BY created_at LIMIT 100 FOR UPDATE SKIP LOCKED inside a transaction; mark sent in the same transaction.",
+      "see": "distributed-systems.md",
+      "examples": {
+        "path": "src/platform/outbox/relay.ts",
+        "bad": "const rows = await db.query('SELECT id, topic, payload FROM outbox WHERE sent_at IS NULL ORDER BY created_at LIMIT 100');",
+        "good": "const rows = await db.query('SELECT id, topic, payload FROM outbox WHERE sent_at IS NULL ORDER BY created_at LIMIT 100 FOR UPDATE SKIP LOCKED');"
+      }
+    },
+    {
+      "id": "cron-inside-web-process",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s)$",
+      "when": "app\\.listen\\(|createServer\\(|fastify\\(|new Hono|serve\\(",
+      "match": "\\bcron\\.schedule\\(|\\bnew CronJob\\(|\\bschedule\\.scheduleJob\\(",
+      "unless": "advisory_lock|pg_try_advisory|redlock|leader|isPrimaryInstance|WORKER_ROLE",
+      "message": "Scheduled job runs inside the web server: with 2+ instances (or autoscaling) it fires once per instance, sending duplicate SMS, charges or reports.",
+      "fix": "Run schedules in one worker/cron process (platform cron, a single worker, DB-backed queue scheduler) or guard with a Postgres advisory lock.",
+      "see": "MODULE.md#defaults",
+      "examples": {
+        "path": "src/server.ts",
+        "bad": "cron.schedule('0 8 * * *', sendDailyReport);\napp.listen(3000);",
+        "good": "// daily report runs in worker.ts via the queue scheduler\napp.listen(3000);"
+      }
+    },
+    {
+      "id": "cross-module-internal-import",
+      "severity": "low",
+      "files": "(^|/)(modules|domains|bounded-contexts)/[^/]+/.+\\.(m?[jt]sx?)$",
+      "match": "from\\s+['\"](?:\\.\\./){2,6}\\w[\\w-]*/(domain|infra|internal|app|persistence|repositories)/",
+      "message": "A module imports another module's internals: boundaries erode, refactors ripple across modules, and the monolith can never be split.",
+      "fix": "Import only the other module's public entry (index.ts) or react to its events; enforce with a dependency-cruiser/import-linter rule in CI.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/modules/shipping/app/create-label.ts",
+        "bad": "import { OrderRepo } from '../../orders/infra/order-repo';",
+        "good": "import { getOrderForShipping } from '../../orders';"
+      }
+    },
+    {
+      "id": "tenant-context-session-scope",
+      "severity": "high",
+      "files": "\\.(sql|m?[jt]s|py|go|rb|php|exs?)$",
+      "match": "\\bset_config\\(\\s*['\"]\\w{1,30}\\.\\w{0,40}(tenant|org|workspace|account)\\w{0,40}['\"]\\s*,[^)\\n]{1,120},\\s*false\\s*\\)|\\bSET[ \\t]+(SESSION[ \\t]+)?\\w{1,30}\\.\\w{0,40}(tenant|org|workspace|account)\\w{0,40}[ \\t]*(=|TO\\b)",
+      "flags": "i",
+      "message": "Tenant id set for the whole DB session: pooled connections keep it, so the next request (another tenant) runs with this tenant's RLS context.",
+      "fix": "Scope it to the transaction: BEGIN; SELECT set_config('app.tenant_id', $1, true); ... COMMIT; (or SET LOCAL). Policies read current_setting('app.tenant_id', true).",
+      "see": "multi-tenancy.md",
+      "examples": {
+        "path": "src/db/tenant.ts",
+        "bad": "export async function withTenant(client, tenantId, fn) {\n  await client.query(\"SELECT set_config('app.tenant_id', $1, false)\", [tenantId]);\n  return fn(client);\n}",
+        "good": "export async function withTenant(client, tenantId, fn) {\n  await client.query('BEGIN');\n  await client.query(\"SELECT set_config('app.tenant_id', $1, true)\", [tenantId]);\n  try { const r = await fn(client); await client.query('COMMIT'); return r; }\n  catch (e) { await client.query('ROLLBACK'); throw e; }\n}"
+      }
+    },
+    {
+      "id": "view-over-rls-tables-owner-rights",
+      "severity": "medium",
+      "files": "\\.sql$",
+      "when": "ROW[ \\t]+LEVEL[ \\t]+SECURITY|tenant_id|auth\\.uid\\(\\)",
+      "match": "\\bCREATE[ \\t]+(OR[ \\t]+REPLACE[ \\t]+)?VIEW[ \\t]+[\\w.\"]{1,80}[ \\t]*(\\([^)\\n]{0,200}\\)[ \\t]*)?AS\\b",
+      "flags": "i",
+      "unless": "security_invoker",
+      "message": "View in an RLS schema without security_invoker: it runs with the owner's rights and policies, so callers can read every tenant's rows through it.",
+      "fix": "CREATE VIEW v WITH (security_invoker = true) AS ... (PostgreSQL 15+), or ALTER VIEW v SET (security_invoker = true); keep owner-rights views out of exposed schemas.",
+      "see": "multi-tenancy.md",
+      "examples": {
+        "path": "supabase/migrations/20261201_order_totals.sql",
+        "bad": "alter table orders enable row level security;\ncreate view order_totals as\n  select tenant_id, sum(total) from orders group by tenant_id;",
+        "good": "alter table orders enable row level security;\ncreate view order_totals with (security_invoker = true) as\n  select tenant_id, sum(total) from orders group by tenant_id;"
+      }
+    },
+    {
+      "id": "rls-enabled-not-forced",
+      "severity": "medium",
+      "files": "\\.sql$",
+      "when": "current_setting\\(\\s*'\\w{1,30}\\.",
+      "match": "\\bALTER[ \\t]+TABLE[ \\t]+(IF[ \\t]+EXISTS[ \\t]+)?(ONLY[ \\t]+)?[\\w.\"]{1,80}[ \\t]+ENABLE[ \\t]+ROW[ \\t]+LEVEL[ \\t]+SECURITY",
+      "flags": "i",
+      "unless": "FORCE[ \\t]+ROW[ \\t]+LEVEL[ \\t]+SECURITY",
+      "message": "RLS enabled but not forced with app-set tenant context: if the app connects as the table owner, every policy is skipped and all tenants are visible.",
+      "fix": "Add ALTER TABLE t FORCE ROW LEVEL SECURITY, and connect the app with a non-owner role without BYPASSRLS.",
+      "see": "multi-tenancy.md",
+      "examples": {
+        "path": "db/migrations/0007_rls.sql",
+        "bad": "ALTER TABLE invoices ENABLE ROW LEVEL SECURITY;\nCREATE POLICY tenant_isolation ON invoices\n  USING (tenant_id = current_setting('app.tenant_id', true)::uuid);",
+        "good": "ALTER TABLE invoices ENABLE ROW LEVEL SECURITY;\nALTER TABLE invoices FORCE ROW LEVEL SECURITY;\nCREATE POLICY tenant_isolation ON invoices\n  USING (tenant_id = current_setting('app.tenant_id', true)::uuid);"
+      }
+    }
+  ]
+}

@@ -1,0 +1,184 @@
+{
+  "domain": "databases",
+  "probes": [
+    {
+      "id": "sql-built-with-template-js",
+      "severity": "high",
+      "files": "\\.(m?[jt]s)$",
+      "match": "(?:\\$queryRawUnsafe|\\$executeRawUnsafe|\\.query|\\.execute|\\.raw|\\.unsafe)\\(\\s*\\x60[^\\x60]{0,400}?(?<!\")\\$\\{|(?:\\$queryRawUnsafe|\\$executeRawUnsafe|\\.query|\\.execute|\\.raw|\\.unsafe)\\(\\s*(?:\"[^\"\\n]{0,300}\\b(?:SELECT|INSERT|UPDATE|DELETE|WHERE)\\b[^\"\\n]{0,300}\"|'[^'\\n]{0,300}\\b(?:SELECT|INSERT|UPDATE|DELETE|WHERE)\\b[^'\\n]{0,300}')\\s*\\+\\s*[\\w.(]",
+      "message": "SQL text built by interpolation or concatenation: any user-influenced value becomes SQL injection (data theft, auth bypass, dropped tables).",
+      "fix": "Use placeholders ($1, ?) with a values array or a tagged sql`` template (Prisma.sql, postgres.js, drizzle sql); allowlist dynamic identifiers.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "src/repo/users.ts",
+        "bad": "const rows = await prisma.$queryRawUnsafe(`SELECT * FROM users WHERE email = '${email}'`);",
+        "good": "const rows = await prisma.$queryRaw`SELECT * FROM users WHERE email = ${email}`;"
+      }
+    },
+    {
+      "id": "sql-built-with-format-py",
+      "severity": "high",
+      "files": "\\.py$",
+      "match": "\\.(?:execute|executemany|exec_driver_sql)\\(\\s*(?:f[\"']|[\"'][^\"'\\n]{0,300}[\"']\\s*(?:%\\s*[\\w(]|\\.format\\()|\"[^\"\\n]{0,300}\"\\s*\\+\\s*[\\w(]|'[^'\\n]{0,300}'\\s*\\+\\s*[\\w(])|\\b(?:sa\\.|sqlalchemy\\.)?text\\(\\s*f[\"'][^\"'\\n]{0,200}\\b(?:SELECT|INSERT|UPDATE|DELETE|WHERE)\\b|\\.(?:raw|extra)\\(\\s*f[\"']",
+      "message": "SQL string built with an f-string, % or .format(): user input becomes SQL injection.",
+      "fix": "Pass parameters separately: cursor.execute(\"... WHERE id = %s\", (id,)) or text(\"... :id\") with {\"id\": id}; allowlist identifiers.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "app/repo/users.py",
+        "bad": "cur.execute(f\"SELECT * FROM users WHERE email = '{email}'\")",
+        "good": "cur.execute(\"SELECT * FROM users WHERE email = %s\", (email,))"
+      },
+      "unless": "quote_name\\(|sql\\.Identifier\\(|psycopg2?\\.sql\\b"
+    },
+    {
+      "id": "index-not-concurrently",
+      "severity": "medium",
+      "files": "migrations?/.*\\.sql$|alembic/versions/.*\\.py$",
+      "flags": "i",
+      "match": "CREATE\\s+(UNIQUE\\s+)?INDEX\\s+(?!CONCURRENTLY)",
+      "unless": "CREATE\\s+TABLE",
+      "message": "Index built without CONCURRENTLY on an existing table: writes are blocked for the whole build (minutes on a large table).",
+      "fix": "For new migrations: cREATE INDEX CONCURRENTLY outside a transaction (disable the tool's wrapping transaction for this migration) and drop/recreate if it ends INVALID.",
+      "see": "migrations.md",
+      "examples": {
+        "path": "prisma/migrations/20261201_idx/migration.sql",
+        "bad": "CREATE INDEX \"orders_customer_id_idx\" ON \"orders\"(\"customer_id\");",
+        "good": "CREATE INDEX CONCURRENTLY \"orders_customer_id_idx\" ON \"orders\"(\"customer_id\");"
+      }
+    },
+    {
+      "id": "foreign-key-validated-inline",
+      "severity": "medium",
+      "files": "migrations?/.*\\.sql$",
+      "flags": "i",
+      "match": "ADD\\s+CONSTRAINT\\s+\"?\\w+\"?\\s+FOREIGN\\s+KEY(?![^;]{0,400}NOT\\s+VALID)",
+      "unless": "CREATE\\s+TABLE",
+      "message": "Foreign key added and validated in one step: both tables are locked while every existing row is checked, stalling traffic on big tables.",
+      "fix": "For new migrations: aDD CONSTRAINT ... NOT VALID in one migration, then ALTER TABLE ... VALIDATE CONSTRAINT in the next (lighter lock).",
+      "see": "migrations.md",
+      "examples": {
+        "path": "db/migrations/0042_fk.sql",
+        "bad": "ALTER TABLE orders ADD CONSTRAINT orders_customer_fk FOREIGN KEY (customer_id) REFERENCES customers(id);",
+        "good": "ALTER TABLE orders ADD CONSTRAINT orders_customer_fk FOREIGN KEY (customer_id) REFERENCES customers(id) NOT VALID;"
+      }
+    },
+    {
+      "id": "add-column-volatile-default",
+      "severity": "medium",
+      "files": "migrations?/.*\\.sql$",
+      "flags": "i",
+      "match": "ADD\\s+COLUMN[^;]{0,200}DEFAULT\\s+(gen_random_uuid|uuid_generate_v4|uuidv4|uuidv7|random|clock_timestamp)\\s*\\(",
+      "message": "New column with a volatile default rewrites the whole table under an exclusive lock (constant defaults are instant since PG11).",
+      "fix": "For new migrations: add the column nullable without default, set the default for new rows, backfill in batches, then add NOT NULL via a NOT VALID check.",
+      "see": "migrations.md",
+      "examples": {
+        "path": "db/migrations/0043_public_id.sql",
+        "bad": "ALTER TABLE orders ADD COLUMN public_id uuid NOT NULL DEFAULT gen_random_uuid();",
+        "good": "ALTER TABLE orders ADD COLUMN public_id uuid;\nALTER TABLE orders ALTER COLUMN public_id SET DEFAULT gen_random_uuid();"
+      }
+    },
+    {
+      "id": "set-not-null-full-scan",
+      "severity": "medium",
+      "files": "migrations?/.*\\.sql$",
+      "flags": "i",
+      "match": "ALTER\\s+COLUMN\\s+\"?\\w+\"?\\s+SET\\s+NOT\\s+NULL",
+      "unless": "IS\\s+NOT\\s+NULL\\)?\\s*NOT\\s+VALID|CREATE\\s+TABLE",
+      "message": "SET NOT NULL scans the whole table under ACCESS EXCLUSIVE lock: reads and writes queue behind it on large tables.",
+      "fix": "For new migrations: aDD CONSTRAINT c CHECK (col IS NOT NULL) NOT VALID; VALIDATE CONSTRAINT c; then SET NOT NULL (uses the check, no scan); drop the check.",
+      "see": "migrations.md",
+      "examples": {
+        "path": "db/migrations/0044_not_null.sql",
+        "bad": "ALTER TABLE orders ALTER COLUMN customer_id SET NOT NULL;",
+        "good": "ALTER TABLE orders ADD CONSTRAINT orders_customer_nn CHECK (customer_id IS NOT NULL) NOT VALID;\nALTER TABLE orders VALIDATE CONSTRAINT orders_customer_nn;"
+      }
+    },
+    {
+      "id": "float-money-column",
+      "severity": "medium",
+      "files": "\\.(sql|prisma)$|models?\\.py$|schema\\.(m?[jt]s)$",
+      "flags": "i",
+      "match": "\\b\\w*(price|amount|total|balance|cost|fee|salary)\\w*\\s*[\"']?\\s+(float[48]?|double( precision)?|real)\\b|\\b\\w*(price|amount|total|balance|cost|fee)\\w*\\s*=\\s*models\\.FloatField|\\b\\w*(price|amount|total|balance|cost|fee)\\w*\\s*:\\s*(real|doublePrecision)\\(",
+      "message": "Money stored as a binary float: sums drift by fractions of a cent and reconciliation never matches the payment provider.",
+      "fix": "Use bigint minor units (cents/centimes) plus a currency column, or numeric(p,s) / DecimalField / Prisma Decimal.",
+      "see": "MODULE.md#defaults",
+      "examples": {
+        "path": "prisma/schema.prisma",
+        "bad": "model Order {\n  id    Int   @id\n  total Float\n}",
+        "good": "model Order {\n  id         Int @id\n  totalMinor Int\n  currency   String\n}"
+      }
+    },
+    {
+      "id": "mysql-utf8-three-byte",
+      "severity": "medium",
+      "files": "\\.(sql|ya?ml|cnf|ini|py|m?[jt]s|php)$",
+      "flags": "i",
+      "match": "(CHARSET|CHARACTER\\s+SET|charset['\"]?\\s*[:=])\\s*['\"]?utf8\\b(?!mb4)",
+      "message": "MySQL 'utf8' is the 3-byte utf8mb3: emoji and some scripts fail or turn into '?', and the connection/column mismatch corrupts text.",
+      "fix": "Use utf8mb4 for the database, tables, columns and the client connection (collation utf8mb4_0900_ai_ci or a deliberate one).",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "db/schema.sql",
+        "bad": "CREATE TABLE posts (id bigint PRIMARY KEY, body text) DEFAULT CHARSET=utf8;",
+        "good": "CREATE TABLE posts (id bigint PRIMARY KEY, body text) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;"
+      }
+    },
+    {
+      "id": "query-per-row-in-loop",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s)$",
+      "match": "(?:for\\s*\\(\\s*(?:const|let)\\s+\\w+\\s+of\\s+[\\w.]+\\s*\\)\\s*\\{[^}]{0,300}?await\\s+|\\.map\\(\\s*async\\s*\\(?\\w*\\)?\\s*=>[^}]{0,300}?(?:await\\s+)?)[\\w.]+\\.(?:findUnique|findFirst|findOne|findByPk|findById|findOneBy)\\(",
+      "message": "One database query per item of a list (N+1): 50 rows means 51 round trips, and latency grows with the page size.",
+      "fix": "Fetch all ids in one query (WHERE id = ANY($1) / findMany({ where: { id: { in: ids } } })) or eager-load the relation, then map in memory.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "src/services/orders.ts",
+        "bad": "for (const o of orders) {\n  o.customer = await prisma.customer.findUnique({ where: { id: o.customerId } });\n}",
+        "good": "const customers = await prisma.customer.findMany({ where: { id: { in: orders.map(o => o.customerId) } } });\nconst byId = new Map(customers.map(c => [c.id, c]));"
+      }
+    },
+    {
+      "id": "redis-keys-pattern",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s|py|go|rb|lua)$",
+      "match": "\\.keys\\(\\s*['\"`][^'\"`\\n]{0,80}\\*|\\.Keys\\(\\s*ctx\\s*,\\s*\"[^\"\\n]{0,80}\\*|\\bcall\\(\\s*['\"]KEYS['\"]",
+      "message": "Redis KEYS with a pattern walks the whole keyspace in one blocking command: every other client stalls, worse as data grows.",
+      "fix": "Iterate with SCAN (scanIterator / scan_iter / Scan) and a COUNT, or keep an index set/sorted set of the keys you need.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/cache/sessions.ts",
+        "bad": "const keys = await redis.keys(`sess:${userId}:*`);\nif (keys.length) await redis.del(...keys);",
+        "good": "for await (const key of redis.scanIterator({ MATCH: `sess:${userId}:*`, COUNT: 500 })) {\n  await redis.unlink(key);\n}"
+      }
+    },
+    {
+      "id": "serializable-without-retry",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s|py|go|java|kt|cs)$",
+      "match": "isolationLevel\\s*:\\s*['\"]?(Prisma\\.TransactionIsolationLevel\\.)?Serializable\\b|ISOLATION LEVEL SERIALIZABLE|isolation_level\\s*=\\s*['\"]SERIALIZABLE['\"]|IsolationLevel\\.Serializable\\b|sql\\.LevelSerializable\\b",
+      "unless": "40001|P2034|[Ss]erializ\\w*[ _]?[Ff]ail|could not serialize|[Rr]etry|backoff",
+      "message": "SERIALIZABLE transaction with no retry path: the database aborts some by design (Postgres 40001, MySQL deadlock 1213, Prisma P2034): random 500s.",
+      "fix": "Wrap the whole transaction in a bounded retry with jittered backoff on 40001/40P01 (Prisma P2034), re-reading inputs each attempt.",
+      "see": "postgres.md",
+      "examples": {
+        "path": "src/billing/transfer.ts",
+        "bad": "await prisma.$transaction(async (tx) => {\n  await move(tx, from, to, amount);\n}, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });",
+        "good": "await withRetry({ codes: ['P2034', '40001'], attempts: 5 }, () => prisma.$transaction(async (tx) => {\n  await move(tx, from, to, amount);\n}, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }));"
+      }
+    },
+    {
+      "id": "sql-built-with-sprintf-go",
+      "severity": "high",
+      "files": "\\.go$",
+      "match": "\\.(?:Query|QueryRow|Exec|QueryContext|QueryRowContext|ExecContext|Select|Get|Raw)\\(\\s*(?:ctx\\s*,\\s*)?(?:fmt\\.Sprintf\\(|\"[^\"\\n]{0,300}\\b(?:SELECT|INSERT|UPDATE|DELETE|WHERE)\\b[^\"\\n]{0,300}\"\\s*\\+\\s*\\w)",
+      "message": "Go SQL built with fmt.Sprintf or + concatenation: user-influenced values become SQL injection; placeholders ($1, ?) are the only safe path.",
+      "fix": "Pass values as arguments: db.QueryContext(ctx, \"SELECT ... WHERE id = $1\", id); allowlist any dynamic identifier (sort column) from a fixed map.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "internal/store/users.go",
+        "bad": "func (s *Store) ByEmail(ctx context.Context, email string) (*sql.Rows, error) {\n\treturn s.db.QueryContext(ctx, fmt.Sprintf(\"SELECT id FROM users WHERE email = '%s'\", email))\n}",
+        "good": "func (s *Store) ByEmail(ctx context.Context, email string) (*sql.Rows, error) {\n\treturn s.db.QueryContext(ctx, \"SELECT id FROM users WHERE email = $1\", email)\n}"
+      }
+    }
+  ]
+}

@@ -1,0 +1,150 @@
+{
+  "domain": "linux-servers-networking",
+  "probes": [
+    {
+      "id": "sshd-password-auth-on",
+      "severity": "high",
+      "files": "(^|/)sshd_config(\\.d/[^/]+\\.conf)?$",
+      "flags": "i",
+      "match": "^[ \\t]*PasswordAuthentication[ \\t]+yes\\b(?<!^[ \\t]*Match[ \\t][\\s\\S]{0,8000})",
+      "message": "sshd accepts passwords: the host is open to credential stuffing and brute force from every scanner on the internet.",
+      "fix": "PasswordAuthentication no and KbdInteractiveAuthentication no in a low-numbered sshd_config.d drop-in; confirm with sshd -T after adding keys.",
+      "see": "hardening-checklist.md",
+      "examples": {
+        "path": "etc/ssh/sshd_config.d/50-cloud-init.conf",
+        "bad": "PasswordAuthentication yes\n",
+        "good": "PasswordAuthentication no\nKbdInteractiveAuthentication no\n"
+      }
+    },
+    {
+      "id": "sshd-root-login-yes",
+      "severity": "high",
+      "files": "(^|/)sshd_config(\\.d/[^/]+\\.conf)?$",
+      "flags": "i",
+      "match": "^[ \\t]*PermitRootLogin[ \\t]+yes\\b(?<!^[ \\t]*Match[ \\t][\\s\\S]{0,8000})",
+      "message": "Root may log in over SSH (with a password too): one guessed or leaked secret gives full control, with no per-person audit trail.",
+      "fix": "PermitRootLogin no (or prohibit-password for a break-glass key); admins log in as themselves and use sudo.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "etc/ssh/sshd_config",
+        "bad": "Port 22\nPermitRootLogin yes\n",
+        "good": "Port 22\nPermitRootLogin no\n"
+      }
+    },
+    {
+      "id": "nginx-alias-off-by-slash",
+      "severity": "high",
+      "files": "(nginx|sites-(available|enabled)|conf\\.d)[^\\n]*\\.conf$|(^|/)nginx\\.conf$",
+      "match": "location\\s+(\\^~\\s+)?/[\\w./-]*[\\w.-]\\s*\\{[^}]{0,300}?\\balias\\s+[^;\\s]*/\\s*;",
+      "message": "Location without a trailing slash uses an alias that ends in one: /static../ escapes the folder and serves source and .env files.",
+      "fix": "End the location and the alias both with / (location /static/ { alias /srv/static/; }), or use root when the path matches.",
+      "see": "triage-and-limits.md",
+      "examples": {
+        "path": "etc/nginx/sites-available/app.conf",
+        "bad": "server {\n  location /static {\n    alias /srv/app/static/;\n  }\n}",
+        "good": "server {\n  location /static/ {\n    alias /srv/app/static/;\n  }\n}"
+      }
+    },
+    {
+      "id": "nginx-real-ip-trusts-everyone",
+      "severity": "high",
+      "files": "(nginx|sites-(available|enabled)|conf\\.d)[^\\n]*\\.conf$|(^|/)nginx\\.conf$",
+      "match": "^\\s*set_real_ip_from\\s+(0\\.0\\.0\\.0/0|::/0)\\s*;",
+      "message": "Real IP is taken from headers sent by any client: X-Forwarded-For can be forged to bypass IP allowlists, rate limits and bans.",
+      "fix": "List only the load balancer or CDN ranges in set_real_ip_from and keep real_ip_recursive on.",
+      "see": "triage-and-limits.md",
+      "examples": {
+        "path": "etc/nginx/conf.d/realip.conf",
+        "bad": "set_real_ip_from 0.0.0.0/0;\nreal_ip_header X-Forwarded-For;",
+        "good": "set_real_ip_from 10.0.0.0/8;\nreal_ip_header X-Forwarded-For;\nreal_ip_recursive on;"
+      }
+    },
+    {
+      "id": "nginx-legacy-tls-protocols",
+      "severity": "medium",
+      "files": "(nginx|sites-(available|enabled)|conf\\.d)[^\\n]*\\.conf$|(^|/)nginx\\.conf$",
+      "match": "^\\s*ssl_protocols\\b[^;\\n]*\\b(SSLv3|TLSv1(\\.1)?)(?![.\\d])",
+      "message": "TLS 1.0/1.1 (or SSLv3) still enabled: deprecated by RFC 8996, fails compliance scans and keeps weak clients connecting.",
+      "fix": "ssl_protocols TLSv1.2 TLSv1.3; then test from outside with a TLS scanner.",
+      "see": "../security/MODULE.md",
+      "examples": {
+        "path": "etc/nginx/nginx.conf",
+        "bad": "http {\n  ssl_protocols TLSv1 TLSv1.1 TLSv1.2;\n}",
+        "good": "http {\n  ssl_protocols TLSv1.2 TLSv1.3;\n}"
+      }
+    },
+    {
+      "id": "systemd-secret-in-environment",
+      "severity": "medium",
+      "files": "\\.(service|socket)$|(^|/)override\\.conf$",
+      "flags": "i",
+      "match": "^\\s*Environment\\s*=\\s*[\"']?\\w*(PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|PRIVATE_?KEY)\\w*=",
+      "message": "Secret written into a unit file: unit files are world-readable, show in systemctl show, and the value is inherited by every child process.",
+      "fix": "LoadCredential=name:/etc/<app>/secret (read from $CREDENTIALS_DIRECTORY), or EnvironmentFile= owned by root with mode 0600.",
+      "see": "MODULE.md#review-checklist",
+      "examples": {
+        "path": "etc/systemd/system/app.service",
+        "bad": "[Service]\nUser=app\nEnvironment=DB_PASSWORD=example\nExecStart=/opt/app/bin/app",
+        "good": "[Service]\nUser=app\nLoadCredential=db_password:/etc/app/db_password\nExecStart=/opt/app/bin/app"
+      }
+    },
+    {
+      "id": "systemd-timer-not-persistent",
+      "severity": "low",
+      "files": "\\.timer$",
+      "match": "^\\s*OnCalendar\\s*=",
+      "unless": "^\\s*Persistent\\s*=\\s*(true|yes|1|on)\\b|^\\s*Persistent\\s*=\\s*(false|no|0|off)\\b|\\b(reboot|poweroff|shutdown|suspend)\\b",
+      "message": "Calendar timer without Persistent=true: a run missed during a power cut or reboot is skipped silently (backups, renewals).",
+      "fix": "Add Persistent=true under [Timer] and alert on missing runs with a dead-man ping.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "etc/systemd/system/backup.timer",
+        "bad": "[Timer]\nOnCalendar=*-*-* 02:30:00\n[Install]\nWantedBy=timers.target",
+        "good": "[Timer]\nOnCalendar=*-*-* 02:30:00\nPersistent=true\n[Install]\nWantedBy=timers.target"
+      }
+    },
+    {
+      "id": "nft-input-policy-accept",
+      "severity": "medium",
+      "files": "(nftables[\\w.-]*\\.conf|\\.nft)$",
+      "match": "type\\s+filter\\s+hook\\s+input\\b[^;\\n]{0,60};\\s*policy\\s+accept\\b",
+      "message": "Input chain defaults to accept: every port a service opens (database, admin UI, Docker API) is reachable from outside, IPv6 included.",
+      "fix": "policy drop on input (and forward), accept established/related, lo, ICMP/ICMPv6, then only the intended ports; apply with a timed rollback.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "etc/nftables.conf",
+        "bad": "table inet filter {\n  chain input {\n    type filter hook input priority filter; policy accept;\n  }\n}",
+        "good": "table inet filter {\n  chain input {\n    type filter hook input priority filter; policy drop;\n    ct state established,related accept\n  }\n}"
+      }
+    },
+    {
+      "id": "systemd-execstart-backgrounded",
+      "severity": "medium",
+      "files": "\\.service$|(^|/)override\\.conf$",
+      "match": "^\\s*ExecStart\\s*=[^\\n]{0,300}(&\\s*['\"]?\\s*$|\\bnohup\\s|--daemoni[sz]e\\b|[ \\t]--daemon\\b(?![-=]))",
+      "unless": "^\\s*Type\\s*=\\s*forking\\b",
+      "message": "ExecStart backgrounds or daemonizes the process: systemd loses the main PID, kills it at the end of start, or shows a dead service as active.",
+      "fix": "Run the program in the foreground with Type=exec (or Type=notify if it supports sd_notify); use Type=forking + PIDFile= only for legacy daemons that must fork.",
+      "see": "systemd-service-engineering.md",
+      "examples": {
+        "path": "etc/systemd/system/worker.service",
+        "bad": "[Service]\nUser=worker\nExecStart=/bin/sh -c \"/opt/worker/run.sh &\"\nRestart=on-failure",
+        "good": "[Service]\nType=exec\nUser=worker\nExecStart=/opt/worker/run.sh\nRestart=on-failure"
+      }
+    },
+    {
+      "id": "sysv-init-script",
+      "severity": "medium",
+      "files": "(^|/)init\\.d/[^/]+$",
+      "match": "^### BEGIN INIT INFO",
+      "message": "SysV init script: systemd 260 removed SysV script support, so on current distributions this service is never started.",
+      "fix": "Ship a native unit (Type=exec, User=, Restart=on-failure, sandboxing) under /etc/systemd/system or the package's systemd dir, and drop the init script.",
+      "see": "systemd-service-engineering.md",
+      "examples": {
+        "path": "etc/init.d/myapp",
+        "bad": "#!/bin/sh\n### BEGIN INIT INFO\n# Provides: myapp\n# Required-Start: $network\n### END INIT INFO\ncase \"$1\" in start) /opt/myapp/bin/myapp & ;; esac",
+        "good": "#!/bin/sh\n# legacy wrapper kept for documentation; the service runs from myapp.service\nexec systemctl \"$1\" myapp.service"
+      }
+    }
+  ]
+}

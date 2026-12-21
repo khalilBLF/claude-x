@@ -1,0 +1,49 @@
+....F......F...........F......F                                          [100%]
+=================================== FAILURES ===================================
+_________________________________ test_total_4 _________________________________
+
+    def test_total_4():
+>       assert total([(10, 2)], 0.19) == 99.0
+E       assert 23.8 == 99.0
+E        +  where 23.8 = total([(10, 2)], 0.19)
+
+test_calc.py:17: AssertionError
+________________________________ test_total_11 _________________________________
+
+    def test_total_11():
+>       assert total([(10, 2)], 0.19) == 99.0
+E       assert 23.8 == 99.0
+E        +  where 23.8 = total([(10, 2)], 0.19)
+
+test_calc.py:38: AssertionError
+________________________________ test_total_23 _________________________________
+
+    def test_total_23():
+>       assert total([(10, 2)], 0.19) == 99.0
+E       assert 23.8 == 99.0
+E        +  where 23.8 = total([(10, 2)], 0.19)
+
+test_calc.py:74: AssertionError
+_______________________________ test_ratio_zero ________________________________
+
+    def test_ratio_zero():
+>       assert ratio(1, 0) == 0
+               ^^^^^^^^^^^
+
+test_calc.py:95: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+a = 1, b = 0
+
+    def ratio(a, b):
+>       return a / b
+               ^^^^^
+E       ZeroDivisionError: division by zero
+
+calc.py:5: ZeroDivisionError
+=========================== short test summary info ============================
+FAILED test_calc.py::test_total_4 - assert 23.8 == 99.0
+FAILED test_calc.py::test_total_11 - assert 23.8 == 99.0
+FAILED test_calc.py::test_total_23 - assert 23.8 == 99.0
+FAILED test_calc.py::test_ratio_zero - ZeroDivisionError: division by zero
+4 failed, 27 passed in 0.06s

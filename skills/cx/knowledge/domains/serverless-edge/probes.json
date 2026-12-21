@@ -1,0 +1,186 @@
+{
+  "domain": "serverless-edge",
+  "probes": [
+    {
+      "id": "workers-global-io-client",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s)$",
+      "when": "ExportedHandler|export\\s+default\\s*\\{[\\s\\S]{0,600}\\bfetch\\s*\\(\\s*\\w+\\s*,\\s*env",
+      "match": "^(?:const|let|var)\\s+\\w+\\s*=\\s*(?:new\\s+(?:Client|Pool)\\(|postgres\\(|createConnection\\(|createPool\\()",
+      "message": "Database client created at module scope in a Worker: I/O objects cannot be reused across requests ('Cannot perform I/O on behalf of a different request').",
+      "fix": "Create the client inside fetch() per request (Hyperdrive keeps the real pool: new Client({ connectionString: env.HYPERDRIVE.connectionString })) and close it with ctx.waitUntil.",
+      "see": "edge-data-and-state.md",
+      "examples": {
+        "path": "src/index.ts",
+        "bad": "import { Client } from 'pg';\nconst db = new Client({ connectionString: DB_URL });\nexport default {\n  async fetch(req, env, ctx) { return Response.json((await db.query('select 1')).rows); }\n};",
+        "good": "import { Client } from 'pg';\nexport default {\n  async fetch(req, env, ctx) {\n    const db = new Client({ connectionString: env.HYPERDRIVE.connectionString });\n    await db.connect();\n    return Response.json((await db.query('select 1')).rows);\n  }\n};"
+      }
+    },
+    {
+      "id": "lambda-connect-per-invocation",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s|py)$",
+      "match": "(?:exports\\.handler|export\\s+(?:const|async\\s+function)\\s+handler)[^\\n]{0,120}\\n(?:[^\\n]{0,200}\\n){0,10}[^\\n]{0,200}?new\\s+(?:Pool|Client)\\(|def\\s+lambda_handler\\([^)]{0,80}\\)\\s*:[^\\n]{0,80}\\n(?:[^\\n]{0,200}\\n){0,10}[^\\n]{0,200}?(?:psycopg2?\\.connect|pymysql\\.connect|create_engine|mysql\\.connector\\.connect)\\(",
+      "unless": "RDS_PROXY|rds-proxy|proxy\\.rds|pgbouncer|pooler",
+      "message": "Lambda opens a new database connection inside the handler: every invocation pays the connect cost and concurrent environments exhaust max_connections.",
+      "fix": "Create the client once at init scope (outside the handler) with a pool size of 1-2, and put RDS Proxy or another pooler in front of the database.",
+      "see": "edge-data-and-state.md",
+      "examples": {
+        "path": "functions/api/handler.ts",
+        "bad": "export const handler = async (event) => {\n  const pool = new Pool({ connectionString: process.env.DB_URL });\n  const r = await pool.query('select 1');\n  return { statusCode: 200, body: JSON.stringify(r.rows) };\n};",
+        "good": "const pool = new Pool({ connectionString: process.env.DB_URL, max: 1 });\nexport const handler = async (event) => {\n  const r = await pool.query('select 1');\n  return { statusCode: 200, body: JSON.stringify(r.rows) };\n};"
+      }
+    },
+    {
+      "id": "pooler-prepared-statements",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s|py|prisma|toml|ya?ml)$",
+      "match": "pooler\\.supabase\\.com:6543|:6543/postgres",
+      "unless": "pgbouncer=true|prepare\\s*:\\s*false|prepare=False|statement_cache_size\\s*=\\s*0|prepared_statement_cache_size",
+      "message": "Connection through the Supabase transaction pooler (port 6543) with prepared statements on: queries fail with 'prepared statement already exists'.",
+      "fix": "Disable prepared statements: postgres.js prepare: false, Prisma ?pgbouncer=true, asyncpg statement_cache_size=0; run migrations on a direct or session connection.",
+      "see": "edge-data-and-state.md",
+      "examples": {
+        "path": "src/db.ts",
+        "bad": "const host = 'aws-0-eu-west-1.pooler.supabase.com:6543/postgres';\nexport const sql = postgres({ host, user, pass });",
+        "good": "const host = 'aws-0-eu-west-1.pooler.supabase.com:6543/postgres';\nexport const sql = postgres({ host, user, pass, prepare: false });"
+      }
+    },
+    {
+      "id": "edge-runtime-node-builtin",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?)$",
+      "when": "runtime\\s*[:=]\\s*['\"]edge['\"]",
+      "match": "^\\s*import\\s[^\\n]{0,160}from\\s+['\"](?:node:)?(?:fs|fs/promises|child_process|net|tls|dgram|worker_threads|cluster|vm)['\"]|require\\(\\s*['\"](?:node:)?(?:fs|child_process|net|tls)['\"]\\s*\\)",
+      "message": "Edge runtime route imports a Node-only module (fs, child_process, net ...): the build fails or the call throws at runtime on Vercel/Next edge.",
+      "fix": "Remove runtime = 'edge' (Node.js is the recommended runtime; edge is deprecated for standalone functions) or replace the module with a Web API alternative.",
+      "see": "platform-limits.md",
+      "examples": {
+        "path": "app/api/report/route.ts",
+        "bad": "import { readFile } from 'node:fs/promises';\nexport const runtime = 'edge';\nexport async function GET() { return new Response(await readFile('a.txt')); }",
+        "good": "import { readFile } from 'node:fs/promises';\nexport async function GET() { return new Response(await readFile('a.txt')); }"
+      }
+    },
+    {
+      "id": "next-edge-runtime-deprecated",
+      "severity": "low",
+      "files": "(^|/)(app|pages|src/app|src/pages)/.*\\.(m?[jt]sx?)$|(^|/)middleware\\.(m?[jt]s)$",
+      "match": "^export\\s+const\\s+runtime\\s*=\\s*['\"]edge['\"]",
+      "message": "runtime = 'edge' is deprecated from Next.js 16.3 and Vercel recommends Node.js: limited APIs, 25 s first-byte limit, no gain on Fluid compute.",
+      "fix": "Delete the runtime export so the route runs on Node.js (Fluid compute); set the function region next to the database instead of running at the edge.",
+      "see": "platform-limits.md",
+      "examples": {
+        "path": "app/api/hello/route.ts",
+        "bad": "export const runtime = 'edge';\nexport async function GET() { return Response.json({ ok: true }); }",
+        "good": "export async function GET() { return Response.json({ ok: true }); }"
+      }
+    },
+    {
+      "id": "lambda-aws-sdk-v2",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s)$",
+      "match": "require\\(\\s*['\"]aws-sdk(?:/[\\w-]+)?['\"]\\s*\\)|from\\s+['\"]aws-sdk(?:/[\\w-]+)?['\"]",
+      "message": "AWS SDK for JavaScript v2: not included in current Lambda Node.js runtimes, past end of support, and slows cold starts with its monolithic bundle.",
+      "fix": "Migrate to modular v3 clients (@aws-sdk/client-s3, @aws-sdk/lib-dynamodb ...), created once at init scope and bundled with esbuild.",
+      "see": "platform-limits.md",
+      "examples": {
+        "path": "functions/upload/index.js",
+        "bad": "const AWS = require('aws-sdk');\nconst s3 = new AWS.S3();",
+        "good": "const { S3Client } = require('@aws-sdk/client-s3');\nconst s3 = new S3Client({});"
+      }
+    },
+    {
+      "id": "kv-read-modify-write",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s)$",
+      "match": "env\\.(\\w+)\\.get\\(\\s*([^,)]{1,80})[^)]{0,60}\\)[\\s\\S]{0,300}?env\\.\\1\\.put\\(\\s*\\2\\s*,[^\\n]{0,80}?(?:\\+\\s*1\\b|-\\s*1\\b|\\+\\+|\\+=|-=|\\.push\\(|\\.concat\\(|\\{\\s*\\.\\.\\.)",
+      "unless": "DurableObject|idFromName",
+      "message": "Read-modify-write on a KV key (get then put): concurrent requests lose updates and other regions read stale values for up to a minute.",
+      "fix": "Use a Durable Object (one per key) or D1 with an atomic UPDATE for counters, quotas and sessions; keep KV for read-mostly data.",
+      "see": "edge-data-and-state.md",
+      "examples": {
+        "path": "src/worker.ts",
+        "bad": "const n = Number(await env.COUNTS.get(key)) || 0;\nawait env.COUNTS.put(key, String(n + 1));",
+        "good": "const stub = env.COUNTER.get(env.COUNTER.idFromName(key));\nawait stub.increment();"
+      }
+    },
+    {
+      "id": "wrangler-secret-in-vars",
+      "severity": "high",
+      "files": "(^|/)wrangler\\.(toml|json|jsonc)$",
+      "tests": true,
+      "when": "\\[vars\\]|\"vars\"\\s*:",
+      "flags": "i",
+      "match": "^\\s*\"?(?!\\w*(?:header|name|url|ttl|seconds|issuer|audience)\\b)\\w*(?:secret|token|api_?key|password|private_?key)\\w*\"?\\s*[=:]\\s*\"[^\"\\s$]{16,}\"",
+      "message": "A secret is set in wrangler [vars]: vars are plaintext in the repository and in the dashboard, so the credential leaks to anyone with read access.",
+      "fix": "Remove it from vars, rotate it, and store it with `wrangler secret put NAME` (or secrets in the dashboard/CI); keep only non-secret config in vars.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "wrangler.toml",
+        "bad": "name = \"api\"\n[vars]\nMAIL\u005fTOKEN = \"example-only-xxxxxxxx\"",
+        "good": "name = \"api\"\n[vars]\nPUBLIC_BASE_URL = \"https://example.com\""
+      }
+    },
+    {
+      "id": "durable-step-name-nondeterministic",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s)$",
+      "when": "WorkflowEntrypoint|WorkflowStep|durable-execution-sdk|withDurableExecution",
+      "match": "\\b(step|context|ctx)\\.(do|step|sleep|sleepUntil|waitForEvent|wait|invoke)\\(\\s*(\\x60[^\\x60\\n]{0,120}\\$\\{\\s*(Date\\.now|Math\\.random|crypto\\.randomUUID|new\\s+Date|performance\\.now)|['\"][^'\"\\n]{0,80}['\"]\\s*\\+\\s*(Date\\.now|Math\\.random|crypto\\.randomUUID|new\\s+Date))",
+      "message": "Durable step named from time or randomness: step names are replay cache keys, so the step re-runs on every replay and repeats its side effect.",
+      "fix": "Use a constant or input-derived name ('charge card', `charge ${orderId}`); compute time or random values inside a step and use its returned result.",
+      "see": "durable-workflows.md",
+      "examples": {
+        "path": "src/workflows/order.ts",
+        "bad": "export class OrderFlow extends WorkflowEntrypoint<Env, Params> {\n  async run(event: WorkflowEvent<Params>, step: WorkflowStep) {\n    await step.do(`charge-${Date.now()}`, async () => charge(event.payload.orderId));\n  }\n}",
+        "good": "export class OrderFlow extends WorkflowEntrypoint<Env, Params> {\n  async run(event: WorkflowEvent<Params>, step: WorkflowStep) {\n    await step.do(`charge-${event.payload.orderId}`, async () => charge(event.payload.orderId));\n  }\n}"
+      }
+    },
+    {
+      "id": "cf-workflow-step-not-awaited",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s)$",
+      "when": "WorkflowEntrypoint",
+      "match": "^[ \\t]{0,16}step\\.(do|sleep|sleepUntil|waitForEvent)\\(",
+      "unless": "Promise\\.(all|allSettled|race|any)\\(",
+      "message": "Workflow step or sleep is not awaited: its errors and return value are lost and it races the next step, so state and retries become unpredictable.",
+      "fix": "await every step.do/step.sleep/step.waitForEvent (or collect them in an awaited Promise.all).",
+      "see": "durable-workflows.md",
+      "examples": {
+        "path": "src/workflows/signup.ts",
+        "bad": "export class SignupFlow extends WorkflowEntrypoint<Env, Params> {\n  async run(event: WorkflowEvent<Params>, step: WorkflowStep) {\n    step.do('send welcome email', async () => sendWelcome(this.env, event.payload.userId));\n    await step.sleep('wait a day', '1 day');\n  }\n}",
+        "good": "export class SignupFlow extends WorkflowEntrypoint<Env, Params> {\n  async run(event: WorkflowEvent<Params>, step: WorkflowStep) {\n    await step.do('send welcome email', async () => sendWelcome(this.env, event.payload.userId));\n    await step.sleep('wait a day', '1 day');\n  }\n}"
+      }
+    },
+    {
+      "id": "module-scope-request-state",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s)$",
+      "when": "export\\s+(default\\s|const\\s+handler\\b|async\\s+function\\s+(GET|POST|PUT|PATCH|DELETE|handler)\\b)",
+      "match": "^let\\s+(currentUser|user|session|currentSession|requestId|currentRequest|tenant|currentTenant|authUser|reqUser)\\b",
+      "message": "Module-level variable holds per-request user/session/tenant: concurrent requests on Fluid compute, Workers isolates and warm Lambdas read another user's data.",
+      "fix": "Pass request data as parameters or use AsyncLocalStorage; keep module scope for immutable config and reusable clients only.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "app/api/orders/route.ts",
+        "bad": "let currentUser: User | null = null;\nexport async function GET(req: Request) {\n  currentUser = await auth(req);\n  return Response.json(await listOrders(currentUser.id));\n}",
+        "good": "export async function GET(req: Request) {\n  const user = await auth(req);\n  return Response.json(await listOrders(user.id));\n}"
+      }
+    },
+    {
+      "id": "edge-smtp-blocked-port",
+      "severity": "medium",
+      "files": "\\.(m?[jt]s)$",
+      "when": "Deno\\.serve|Deno\\.env|supabase/functions/",
+      "match": "\\bport\\s*:\\s*['\"]?(?:25|587)\\b['\"]?|smtps?://[^\\s'\"\\x60]{1,120}:(?:25|587)\\b",
+      "message": "SMTP on port 25/587 from a Supabase Edge Function: both ports are blocked, so the mail never leaves (Workers block 25 too).",
+      "fix": "Send through the mail provider's HTTPS API (or a provider port such as 2587/465 where allowed), reading host and port from secrets.",
+      "see": "MODULE.md#failure-catalog",
+      "examples": {
+        "path": "supabase/functions/notify/index.ts",
+        "bad": "import nodemailer from 'npm:nodemailer';\nconst t = nodemailer.createTransport({ host: 'smtp.example.com', port: 587, secure: false });\nDeno.serve(async () => { await t.sendMail({ to: 'a@example.com', text: 'hi' }); return new Response('ok'); });",
+        "good": "Deno.serve(async () => {\n  await fetch('https://api.mail.example.com/v1/send', { method: 'POST', headers: { authorization: `Bearer ${Deno.env.get('MAIL_KEY')}` }, body: JSON.stringify({ to: 'a@example.com', text: 'hi' }) });\n  return new Response('ok');\n});"
+      }
+    }
+  ]
+}

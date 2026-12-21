@@ -1,0 +1,184 @@
+{
+  "domain": "speech-voice",
+  "probes": [
+    {
+      "id": "speech-key-public-env",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|vue|svelte|astro)$",
+      "match": "\\b(NEXT_PUBLIC|VITE|EXPO_PUBLIC|REACT_APP|PUBLIC|NUXT_PUBLIC)_\\w*(DEEPGRAM|ELEVEN_?LABS|ASSEMBLY_?AI|AZURE_SPEECH|SPEECH|GLADIA|SPEECHMATICS|CARTESIA)\\w*(KEY|SECRET|TOKEN)\\b",
+      "message": "Speech provider API key exposed through a public env prefix: it ships in the client bundle and can be used to burn your minutes.",
+      "fix": "Keep the key server-side and mint short-lived tokens (Deepgram /v1/auth/grant, OpenAI client secrets, ElevenLabs single-use tokens) per session.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/lib/stt.ts",
+        "bad": "const dg = createClient(process.env.NEXT_PUBLIC_DEEPGRAM_API_KEY!);",
+        "good": "const { access_token } = await fetch('/api/stt-token', { method: 'POST' }).then((r) => r.json());"
+      }
+    },
+    {
+      "id": "mediarecorder-hardcoded-mime",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|vue|svelte|astro)$",
+      "match": "new\\s+MediaRecorder\\([^)]{0,200}mimeType\\s*:\\s*['\"\\x60]audio/(webm|ogg|mp4|wav|mpeg)",
+      "unless": "isTypeSupported",
+      "message": "MediaRecorder mime type hardcoded: Safari/iOS and some Android builds throw or record a format your server cannot decode.",
+      "fix": "Pick the first of a preference list that MediaRecorder.isTypeSupported() accepts and send the chosen type with the upload.",
+      "see": "audio-pipeline.md",
+      "examples": {
+        "path": "src/recorder.ts",
+        "bad": "const rec = new MediaRecorder(stream, { mimeType: 'audio/webm;codecs=opus' });",
+        "good": "const mimeType = ['audio/webm;codecs=opus', 'audio/mp4'].find((t) => MediaRecorder.isTypeSupported(t));\nconst rec = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);"
+      }
+    },
+    {
+      "id": "whisper-without-vad",
+      "severity": "medium",
+      "files": "^(?!.*(?:^|/)bench(?:mark)?s?/).*\\.py$",
+      "when": "faster_whisper|WhisperModel",
+      "match": "\\.transcribe\\(",
+      "unless": "vad_filter\\s*=\\s*True|silero|webrtcvad|get_speech_timestamps|VadOptions|BatchedInferencePipeline|whisperx|vad_method|no_speech_prob",
+      "message": "faster-whisper runs without VAD: on silence, music or noise it invents text (\"thank you for watching\") and wastes GPU time.",
+      "fix": "Pass vad_filter=True (tune min_silence_duration_ms), drop segments with high no_speech_prob, and test 30 s of silence returns nothing.",
+      "see": "MODULE.md#failure-catalog",
+      "examples": {
+        "path": "app/stt.py",
+        "bad": "from faster_whisper import WhisperModel\nsegments, info = model.transcribe(audio, language='ar', beam_size=1)",
+        "good": "from faster_whisper import WhisperModel\nsegments, info = model.transcribe(audio, language='ar', beam_size=1, vad_filter=True)"
+      }
+    },
+    {
+      "id": "speech-model-loaded-per-call",
+      "severity": "medium",
+      "files": "\\.py$",
+      "match": "^[ \\t]{4,}\\w+\\s*=\\s*(WhisperModel|whisper\\.load_model|whisperx\\.load_model|PiperVoice\\.load)\\(",
+      "unless": "lru_cache|@cache\\b|is None:|global\\s+\\w*model|_instance|singleton",
+      "message": "Speech model is constructed inside a function: every request reloads gigabytes of weights, adding seconds of latency and risking GPU OOM.",
+      "fix": "Load the model once at startup (module level, app lifespan, or a cached getter) and reuse it; keep inference in a worker thread or process.",
+      "see": "MODULE.md#performance",
+      "examples": {
+        "path": "app/routes/transcribe.py",
+        "bad": "def transcribe(path: str):\n    model = WhisperModel('large-v3-turbo', device='cuda', compute_type='int8_float16')\n    return model.transcribe(path, vad_filter=True)",
+        "good": "MODEL = WhisperModel('large-v3-turbo', device='cuda', compute_type='int8_float16')\n\ndef transcribe(path: str):\n    return MODEL.transcribe(path, vad_filter=True)"
+      }
+    },
+    {
+      "id": "float32-frames-sent-raw",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|vue|svelte|astro)$",
+      "match": "\\.send\\(\\s*[\\w.]*getChannelData\\(\\s*\\d\\s*\\)(\\.buffer)?\\s*\\)",
+      "message": "Float32 samples are sent as-is: STT APIs expecting 16-bit PCM decode them as loud static or reject the stream.",
+      "fix": "Clamp to [-1, 1], convert to Int16Array (s * 0x7fff), resample to the agreed rate in an AudioWorklet, and declare encoding and rate.",
+      "see": "audio-pipeline.md",
+      "examples": {
+        "path": "src/mic.ts",
+        "bad": "processor.onaudioprocess = (e) => ws.send(e.inputBuffer.getChannelData(0));",
+        "good": "node.port.onmessage = (e) => ws.send(e.data); // Int16 PCM produced in the AudioWorklet"
+      }
+    },
+    {
+      "id": "script-processor-capture",
+      "severity": "low",
+      "files": "\\.(m?[jt]sx?|vue|svelte|astro)$",
+      "match": "\\.createScriptProcessor\\(",
+      "message": "ScriptProcessorNode is deprecated and runs on the main thread: audio glitches and dropouts whenever the UI is busy.",
+      "fix": "Capture with an AudioWorkletProcessor that posts transferable Int16 buffers to the main thread or a worker.",
+      "see": "audio-pipeline.md",
+      "examples": {
+        "path": "src/capture.js",
+        "bad": "const proc = ctx.createScriptProcessor(4096, 1, 1);\nsource.connect(proc);",
+        "good": "await ctx.audioWorklet.addModule('/pcm-worklet.js');\nsource.connect(new AudioWorkletNode(ctx, 'pcm16'));"
+      }
+    },
+    {
+      "id": "blocking-transcribe-in-async",
+      "severity": "medium",
+      "files": "\\.py$",
+      "when": "(?:faster_whisper|WhisperModel|whisperx|whisper\\.load_model|automatic-speech-recognition)[\\s\\S]{0,12000}async\\s+def|async\\s+def[\\s\\S]{0,12000}(?:faster_whisper|WhisperModel|whisperx|whisper\\.load_model|automatic-speech-recognition)",
+      "match": "^(?![^\\n]{0,200}\\bawait\\b)[^\\n]{0,200}?\\b\\w*(model|whisper|asr|stt)\\w*\\.transcribe\\(",
+      "flags": "i",
+      "unless": "run_in_executor|to_thread|run_sync|ProcessPoolExecutor|ThreadPoolExecutor|celery|rq\\.|arq",
+      "message": "Local model transcription runs inside async code: it blocks the event loop, freezing every other socket and request for seconds.",
+      "fix": "Run it with await asyncio.to_thread(...) (consume the lazy segments generator inside the thread) or a process pool/job queue; bound concurrency per GPU.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "app/ws.py",
+        "bad": "from faster_whisper import WhisperModel\nasync def on_audio(ws, pcm):\n    segs, info = model.transcribe(pcm, vad_filter=True)\n    await ws.send_text(join(segs))",
+        "good": "from faster_whisper import WhisperModel\nasync def on_audio(ws, pcm):\n    segs, info = await asyncio.to_thread(lambda: list(model.transcribe(pcm, vad_filter=True)[0]))\n    await ws.send_text(join(segs))"
+      }
+    },
+    {
+      "id": "whisper-float16-on-cpu",
+      "severity": "medium",
+      "files": "\\.py$",
+      "match": "WhisperModel\\([^)\\n]{0,200}device\\s*=\\s*[\"']cpu[\"'][^)\\n]{0,200}compute_type\\s*=\\s*[\"'](?:float16|int8_float16)[\"']|WhisperModel\\([^)\\n]{0,200}compute_type\\s*=\\s*[\"'](?:float16|int8_float16)[\"'][^)\\n]{0,200}device\\s*=\\s*[\"']cpu[\"']",
+      "message": "faster-whisper on CPU with a float16 compute type: CTranslate2 raises 'Requested float16 compute type ... not supported' on most CPUs at load.",
+      "fix": "Use compute_type=\"int8\" (or \"float32\") on CPU; keep float16/int8_float16 for CUDA; choose both from one device check.",
+      "see": "audio-pipeline.md",
+      "examples": {
+        "path": "stt/local.py",
+        "bad": "from faster_whisper import WhisperModel\nmodel = WhisperModel(\"small\", device=\"cpu\", compute_type=\"float16\")\n",
+        "good": "from faster_whisper import WhisperModel\nmodel = WhisperModel(\"small\", device=\"cpu\", compute_type=\"int8\")\n"
+      }
+    },
+    {
+      "id": "voice-agent-echo-cancellation-off",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|vue|svelte|astro)$",
+      "when": "RTCPeerConnection|new WebSocket|realtime|livekit|pipecat|speechSynthesis|AudioWorkletNode",
+      "match": "echoCancellation\\s*:\\s*false",
+      "message": "Microphone captured with echoCancellation: false in a voice agent: the agent's own speech leaks into the mic, is transcribed and triggers false barge-ins.",
+      "fix": "Keep echoCancellation: true (plus noiseSuppression) for conversational capture; disable it only for music or measurement apps with headphones.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "web/voice.ts",
+        "bad": "const ws = new WebSocket(url);\nconst stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, channelCount: 1 } });\n",
+        "good": "const ws = new WebSocket(url);\nconst stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });\n"
+      }
+    },
+    {
+      "id": "telephony-stream-non-mulaw-tts",
+      "severity": "medium",
+      "files": "\\.(py|m?[jt]s)$",
+      "when": "streamSid|twilio",
+      "match": "output_format\\s*[=:]\\s*[\"'](?:mp3_|pcm_(?:22050|24000|44100|48000)|opus_)",
+      "message": "TTS for a Twilio media stream requested as MP3/high-rate PCM: the call needs 8 kHz mu-law, so audio is garbled or resampled per packet with extra latency.",
+      "fix": "Request the provider's 8 kHz mu-law format (e.g. ElevenLabs ulaw_8000) and send it base64 in media messages unchanged.",
+      "see": "tts-production.md",
+      "examples": {
+        "path": "server/phone.py",
+        "bad": "# twilio media stream bridge\naudio = tts.convert(voice_id=VOICE, text=reply, output_format=\"mp3_44100_128\")\nawait ws.send_json({\"event\": \"media\", \"streamSid\": sid, \"media\": {\"payload\": b64(audio)}})\n",
+        "good": "# twilio media stream bridge\naudio = tts.convert(voice_id=VOICE, text=reply, output_format=\"ulaw_8000\")\nawait ws.send_json({\"event\": \"media\", \"streamSid\": sid, \"media\": {\"payload\": b64(audio)}})\n"
+      }
+    },
+    {
+      "id": "elevenlabs-deprecated-model",
+      "severity": "medium",
+      "files": "\\.(py|m?[jt]sx?|ya?ml|json|env\\.example)$",
+      "when": "eleven|scribe",
+      "match": "\\bmodel(?:_id|Id|_name)?\\s*(?::[^=\\n]{0,60})?[=:]\\s*[^\\n,;]{0,60}?[\"'\\x60](eleven_turbo_v2(?:_5)?|scribe_v1)[\"'\\x60]",
+      "message": "ElevenLabs model id is deprecated (turbo v2/v2.5, Scribe v1): it will be removed and lags current quality; calls fail on removal day.",
+      "fix": "Move eleven_turbo_v2_5 -> eleven_flash_v2_5 (or eleven_v4_turbo), eleven_turbo_v2 -> eleven_flash_v2, scribe_v1 -> scribe_v2/scribe_v3; read model ids from config.",
+      "see": "arabic-speech.md",
+      "examples": {
+        "path": "server/tts.py",
+        "bad": "from elevenlabs.client import ElevenLabs\naudio = client.text_to_speech.convert(voice_id=VOICE, text=t, model_id=\"eleven_turbo_v2_5\")\n",
+        "good": "from elevenlabs.client import ElevenLabs\naudio = client.text_to_speech.convert(voice_id=VOICE, text=t, model_id=\"eleven_flash_v2_5\")\n"
+      }
+    },
+    {
+      "id": "whisper-generator-consumed-on-loop",
+      "severity": "medium",
+      "files": "\\.py$",
+      "when": "faster_whisper|WhisperModel|BatchedInferencePipeline",
+      "match": "(?:to_thread|run_in_executor)\\([^\\n]{0,60}?[\\w.]*\\.transcribe\\s*[,)]",
+      "message": "faster-whisper transcribe() is offloaded but returns a lazy generator: decoding happens when segments are iterated, back on the event loop.",
+      "fix": "Offload a function that consumes the generator: await asyncio.to_thread(lambda: list(model.transcribe(audio, vad_filter=True)[0])).",
+      "see": "audio-pipeline.md",
+      "examples": {
+        "path": "app/ws.py",
+        "bad": "from faster_whisper import WhisperModel\nasync def on_audio(pcm):\n    segments, info = await asyncio.to_thread(model.transcribe, pcm, vad_filter=True)\n    return ' '.join(s.text for s in segments)\n",
+        "good": "from faster_whisper import WhisperModel\ndef _run(pcm):\n    segments, info = model.transcribe(pcm, vad_filter=True)\n    return ' '.join(s.text for s in segments)\nasync def on_audio(pcm):\n    return await asyncio.to_thread(_run, pcm)\n"
+      }
+    }
+  ]
+}

@@ -1,0 +1,187 @@
+{
+  "domain": "state-management",
+  "probes": [
+    {
+      "id": "query-client-per-render",
+      "severity": "medium",
+      "files": "^(?!.*(\\.stories?\\.|/stories\\.|\\.story\\.|\\.mdx$)).*\\.(m?[jt]sx)$",
+      "when": "QueryClientProvider",
+      "match": "^[ \\t]+(const|let)\\s+\\w+\\s*=\\s*new QueryClient\\(",
+      "unless": "useState\\(\\s*\\(\\)\\s*=>\\s*new QueryClient|useRef\\(|function (make|get|create)QueryClient|isServer|typeof window",
+      "message": "A QueryClient is created inside a component body: every render gets an empty cache, so all queries refetch and lose state.",
+      "fix": "Create it once: const [qc] = useState(() => new QueryClient()) in the provider, or a getQueryClient() that returns a browser singleton and a new client per server request.",
+      "see": "tanstack-query-depth.md",
+      "examples": {
+        "path": "src/providers.tsx",
+        "bad": "export function Providers({ children }) {\n  const queryClient = new QueryClient();\n  return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;\n}",
+        "good": "export function Providers({ children }) {\n  const [queryClient] = useState(() => new QueryClient());\n  return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;\n}"
+      }
+    },
+    {
+      "id": "module-query-client-ssr",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?)$",
+      "when": "[\"']use client[\"'][\\s\\S]{0,2000}QueryClientProvider",
+      "match": "^(export\\s+)?(const|let)\\s+\\w+\\s*=\\s*new QueryClient\\(",
+      "unless": "isServer|typeof window|function (make|get|create)QueryClient",
+      "message": "Module-scope QueryClient in an SSR app: the server process shares one cache across requests, so one user's data can render for another.",
+      "fix": "Use getQueryClient(): new QueryClient per server request (isServer), one browser singleton; or useState(() => new QueryClient()) inside the provider.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "app/providers.tsx",
+        "bad": "'use client';\nconst queryClient = new QueryClient();\nexport function Providers({ children }) {\n  return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;\n}",
+        "good": "'use client';\nexport function Providers({ children }) {\n  const [queryClient] = useState(() => new QueryClient());\n  return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;\n}"
+      }
+    },
+    {
+      "id": "query-key-missing-variable",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|vue|svelte)$",
+      "match": "queryKey:\\s*\\[\\s*['\"][\\w:/-]+['\"]\\s*\\]\\s*,\\s*queryFn:\\s*(async\\s*)?\\(\\s*\\)\\s*=>\\s*(await\\s+)?[\\w.]+\\(\\s*[A-Za-z_$][\\w.$]*\\s*[,)]|useSWR\\(\\s*['\"][\\w:/-]+['\"]\\s*,\\s*(async\\s*)?\\(\\s*\\)\\s*=>\\s*(await\\s+)?[\\w.]+\\(\\s*[A-Za-z_$][\\w.$]*\\s*[,)]",
+      "message": "Cache key is a constant but the fetcher reads a variable: different ids, pages or tenants share one cache entry and show each other's data.",
+      "fix": "Put every input in the key: queryKey: ['orders', tenantId, id] (or useSWR(['/orders', id], ...)); enable @tanstack/eslint-plugin-query exhaustive-deps.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/hooks/useOrder.ts",
+        "bad": "export const useOrder = (id: string) =>\n  useQuery({ queryKey: ['order'], queryFn: () => api.getOrder(id) });",
+        "good": "export const useOrder = (id: string) =>\n  useQuery({ queryKey: ['order', id], queryFn: () => api.getOrder(id) });"
+      }
+    },
+    {
+      "id": "server-data-copied-to-state",
+      "severity": "low",
+      "files": "\\.(m?[jt]sx)$",
+      "when": "useQuery|useSWR|useSuspenseQuery|useGet\\w+Query",
+      "match": "useEffect\\(\\s*\\(\\)\\s*=>\\s*\\{?\\s*(if\\s*\\(\\s*data\\s*\\)\\s*\\{?\\s*)?set\\w+\\(\\s*data\\b",
+      "message": "Fetched data is copied into local state: the copy stops following refetches and invalidations, so the screen goes stale after saves.",
+      "fix": "Render from the query result directly; derive values in render or with select; keep local state only for user edits (e.g. a form seeded once by key).",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/components/Orders.tsx",
+        "bad": "const { data } = useQuery(orderList(t));\nconst [rows, setRows] = useState([]);\nuseEffect(() => { if (data) setRows(data); }, [data]);",
+        "good": "const { data: rows = [] } = useQuery(orderList(t));\nconst visible = rows.filter((r) => r.status === status);"
+      }
+    },
+    {
+      "id": "optimistic-write-without-cancel",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?)$",
+      "match": "onMutate\\s*:\\s*(async\\s*)?\\([^)]{0,80}\\)\\s*=>\\s*\\{[\\s\\S]{0,500}?setQuer(y|ies)Data\\(",
+      "unless": "cancelQueries",
+      "message": "Optimistic setQueryData without cancelQueries: a refetch already in flight lands after it and overwrites the optimistic value with old data.",
+      "fix": "In onMutate: await context.client.cancelQueries({ queryKey }) first, snapshot with getQueryData, then setQueryData; restore the snapshot in onError.",
+      "see": "tanstack-query-depth.md",
+      "examples": {
+        "path": "src/hooks/useToggleTodo.ts",
+        "bad": "useMutation({ mutationFn: toggle,\n  onMutate: async (id, ctx) => {\n    const prev = ctx.client.getQueryData(['todos']);\n    ctx.client.setQueryData(['todos'], flip(prev, id));\n    return { prev };\n  } });",
+        "good": "useMutation({ mutationFn: toggle,\n  onMutate: async (id, ctx) => {\n    await ctx.client.cancelQueries({ queryKey: ['todos'] });\n    const prev = ctx.client.getQueryData(['todos']);\n    ctx.client.setQueryData(['todos'], flip(prev, id));\n    return { prev };\n  } });"
+      }
+    },
+    {
+      "id": "optimistic-write-no-rollback",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?)$",
+      "match": "onMutate\\s*:\\s*(async\\s*)?\\([^)]{0,80}\\)\\s*=>\\s*\\{[\\s\\S]{0,500}?setQuer(y|ies)Data\\(",
+      "unless": "onError|onSettled|rollback",
+      "message": "Optimistic cache write with no onError/onSettled: when the request fails the fake value stays on screen as if it were saved.",
+      "fix": "Return a snapshot from onMutate, restore it in onError, and invalidate the key in onSettled (return the promise).",
+      "see": "tanstack-query-depth.md",
+      "examples": {
+        "path": "src/hooks/useRename.ts",
+        "bad": "useMutation({ mutationFn: rename,\n  onMutate: async (v, ctx) => {\n    await ctx.client.cancelQueries({ queryKey: ['doc', v.id] });\n    ctx.client.setQueryData(['doc', v.id], (d) => ({ ...d, title: v.title }));\n  } });",
+        "good": "useMutation({ mutationFn: rename,\n  onMutate: async (v, ctx) => {\n    await ctx.client.cancelQueries({ queryKey: ['doc', v.id] });\n    const prev = ctx.client.getQueryData(['doc', v.id]);\n    ctx.client.setQueryData(['doc', v.id], (d) => ({ ...d, title: v.title }));\n    return { prev };\n  },\n  onError: (_e, v, r, ctx) => ctx.client.setQueryData(['doc', v.id], r.prev) });"
+      }
+    },
+    {
+      "id": "zustand-selector-new-object",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?)$",
+      "match": "\\buse\\w*Store\\(\\s*\\(?\\s*\\w+\\s*\\)?\\s*=>\\s*(\\(\\s*\\{|\\[)",
+      "unless": "useShallow|shallow\\b|createSelectors",
+      "message": "Store selector returns a new object/array on every call: Zustand 5 loops (Maximum update depth exceeded) and older versions re-render on every store change.",
+      "fix": "Wrap the selector with useShallow((s) => ({ a: s.a, b: s.b })), or select primitives one by one.",
+      "see": "client-stores-and-signals.md",
+      "examples": {
+        "path": "src/components/CartBadge.tsx",
+        "bad": "const { count, add } = useCartStore((s) => ({ count: s.lines.length, add: s.add }));",
+        "good": "const { count, add } = useCartStore(useShallow((s) => ({ count: s.lines.length, add: s.add })));"
+      }
+    },
+    {
+      "id": "persist-store-without-version",
+      "severity": "low",
+      "files": "\\.(m?[jt]sx?)$",
+      "when": "zustand/middleware",
+      "match": "\\bpersist\\(",
+      "unless": "\\bversion\\s*:",
+      "message": "Persisted store has no version: after a deploy changes the state shape, returning users load the old shape and the app breaks.",
+      "fix": "Add version: N and migrate(persisted, fromVersion) to the persist options; use partialize to save only what must survive reloads.",
+      "see": "client-stores-and-signals.md",
+      "examples": {
+        "path": "src/stores/cart.ts",
+        "bad": "import { persist } from 'zustand/middleware';\nexport const useCart = create(persist((set) => ({ lines: [] }), { name: 'cart' }));",
+        "good": "import { persist } from 'zustand/middleware';\nexport const useCart = create(persist((set) => ({ lines: [] }), { name: 'cart', version: 2, migrate: (s, v) => (v < 2 ? { lines: [] } : s) }));"
+      }
+    },
+    {
+      "id": "token-in-persisted-store",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?)$",
+      "when": "zustand/middleware",
+      "match": "\\bpersist\\(\\s*\\(\\s*set[^)]{0,40}\\)\\s*=>[^;]{0,400}?\\b(accessToken|refreshToken|authToken|idToken|jwt)\\s*:",
+      "unless": "partialize\\s*:",
+      "message": "An auth token lives in a Zustand store persisted to web storage: any XSS can read it from storage and replay the session.",
+      "fix": "Keep tokens in HttpOnly cookies set by the server; if a token must be in memory, keep it in a non-persisted store or exclude it with partialize.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "src/stores/session.ts",
+        "bad": "import { persist } from 'zustand/middleware';\nexport const useSession = create(persist((set) => ({ user: null, accessToken: null, setToken: (t) => set({ accessToken: t }) }), { name: 'session', version: 1 }));",
+        "good": "import { persist } from 'zustand/middleware';\nexport const useSession = create(persist((set) => ({ user: null, theme: 'light' }), { name: 'session', version: 1 }));"
+      }
+    },
+    {
+      "id": "redux-serializable-check-off",
+      "severity": "low",
+      "files": "\\.(m?[jt]sx?)$",
+      "match": "serializableCheck\\s*:\\s*false",
+      "message": "Redux serializability check disabled for the whole store: class instances and functions slip into state and break persistence, SSR transfer and devtools.",
+      "fix": "Keep the check and ignore only the known offenders: serializableCheck: { ignoredActions: [FLUSH, REHYDRATE, PERSIST], ignoredPaths: ['x.y'] }.",
+      "see": "client-stores-and-signals.md",
+      "examples": {
+        "path": "src/store.ts",
+        "bad": "export const makeStore = () => configureStore({ reducer, middleware: (gdm) => gdm({ serializableCheck: false }) });",
+        "good": "export const makeStore = () => configureStore({ reducer, middleware: (gdm) => gdm({ serializableCheck: { ignoredActions: [FLUSH, REHYDRATE, PERSIST] } }) });"
+      }
+    },
+    {
+      "id": "url-push-on-keystroke",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx|vue|svelte)$",
+      "match": "(on(Change|Input|:input|input)|@input|v-on:input)\\s*=\\s*[{\"](?=[^\\n]{0,300}\\btarget\\.value)[^}\\n]{0,160}?(router\\.(push|replace)|history\\.(push|replace)State|navigate|goto)\\(",
+      "unless": "debounce|throttle|useDeferredValue|limitUrlUpdates",
+      "message": "The URL is rewritten on every keystroke: Back fills with junk entries, the server re-renders per key, and Safari throws SecurityError past 100 calls per 30 s.",
+      "fix": "Keep the input in local state and write the URL debounced with replace (nuqs limitUrlUpdates: debounce(300)); push only on discrete navigations.",
+      "see": "url-and-server-boundaries.md",
+      "examples": {
+        "path": "src/components/SearchBox.tsx",
+        "bad": "<input value={q} onChange={(e) => router.push(`/products?q=${encodeURIComponent(e.target.value)}`)} />",
+        "good": "const [q, setQ] = useQueryState('q', parseAsString.withDefault('').withOptions({ limitUrlUpdates: debounce(300) }));\n<input value={q} onChange={(e) => setQ(e.target.value)} />"
+      }
+    },
+    {
+      "id": "query-callbacks-removed-v5",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|vue|svelte)$",
+      "when": "\\bisPending\\b|\\bgcTime\\b|queryOptions\\(|useSuspenseQuery|keepPreviousData\\b|@tanstack/(react|vue|svelte|solid)-query",
+      "match": "\\b(useQuery|useInfiniteQuery|useSuspenseQuery|createQuery)\\(\\s*\\{(?:(?!use(Mutation|Query)\\b)[\\s\\S]){0,500}?\\bon(Success|Error|Settled)\\s*:",
+      "message": "onSuccess/onError/onSettled passed to a v5 query: TanStack Query 5 removed query callbacks, so the code silently never runs.",
+      "fix": "Derive from data in render, use select for transforms, show errors from the error field or a global QueryCache onError; keep callbacks on mutations only.",
+      "see": "tanstack-query-depth.md",
+      "examples": {
+        "path": "src/hooks/useProfile.ts",
+        "bad": "import { useQuery } from '@tanstack/react-query';\nexport const useProfile = () => useQuery({ queryKey: ['me'], queryFn: getMe, onSuccess: (d) => setUser(d) });",
+        "good": "import { useQuery } from '@tanstack/react-query';\nexport const useProfile = () => useQuery({ queryKey: ['me'], queryFn: getMe, select: (d) => d.profile });"
+      }
+    }
+  ]
+}

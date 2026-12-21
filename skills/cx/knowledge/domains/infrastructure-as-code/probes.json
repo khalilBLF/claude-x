@@ -1,0 +1,183 @@
+{
+  "domain": "infrastructure-as-code",
+  "probes": [
+    {
+      "id": "tf-s3-backend-no-lock",
+      "severity": "medium",
+      "files": "\\.(tf|tofu)$",
+      "match": "^[ \\t]*backend[ \\t]+\"s3\"[ \\t]*\\{(?![ \\t]*\\})(?![ \\t]*\\n[ \\t]*\\})",
+      "unless": "\\buse_lockfile[ \\t]*=[ \\t]*true\\b|\\bdynamodb_table[ \\t]*=",
+      "message": "S3 backend without locking: two applies (CI + laptop) can write the same state at once and corrupt or roll it back.",
+      "fix": "Add use_lockfile = true (native S3 lock object; IAM needs Get/Put/Delete on <key>.tflock), plus encrypt and kms_key_id.",
+      "see": "state-and-refactoring.md",
+      "examples": {
+        "path": "infra/prod/backend.tf",
+        "bad": "terraform {\n  backend \"s3\" {\n    bucket = \"acme-tfstate\"\n    key    = \"prod/terraform.tfstate\"\n    region = \"eu-west-3\"\n  }\n}",
+        "good": "terraform {\n  backend \"s3\" {\n    bucket       = \"acme-tfstate\"\n    key          = \"prod/terraform.tfstate\"\n    region       = \"eu-west-3\"\n    use_lockfile = true\n    encrypt      = true\n  }\n}"
+      }
+    },
+    {
+      "id": "tf-dynamodb-lock-only",
+      "severity": "low",
+      "files": "\\.(tf|tofu)$",
+      "when": "backend[ \\t]+\"s3\"",
+      "match": "^[ \\t]*dynamodb_table[ \\t]*=",
+      "unless": "\\buse_lockfile[ \\t]*=[ \\t]*true\\b",
+      "message": "State locking relies only on DynamoDB, which the S3 backend deprecates and will remove in a future minor version.",
+      "fix": "Add use_lockfile = true next to dynamodb_table, apply once from every pipeline, then remove dynamodb_table and the table.",
+      "see": "state-and-refactoring.md",
+      "examples": {
+        "path": "infra/backend.tf",
+        "bad": "terraform {\n  backend \"s3\" {\n    bucket         = \"acme-tfstate\"\n    key            = \"app.tfstate\"\n    region         = \"eu-west-3\"\n    dynamodb_table = \"tf-locks\"\n  }\n}",
+        "good": "terraform {\n  backend \"s3\" {\n    bucket       = \"acme-tfstate\"\n    key          = \"app.tfstate\"\n    region       = \"eu-west-3\"\n    use_lockfile = true\n  }\n}"
+      }
+    },
+    {
+      "id": "tf-provider-no-version",
+      "severity": "medium",
+      "files": "\\.(tf|tofu)$",
+      "when": "required_providers",
+      "match": "^[ \\t]*[\\w-]+[ \\t]*=[ \\t]*\\{\\s*source[ \\t]*=[ \\t]*\"[^\"\\n]+\"\\s*\\}",
+      "message": "Provider has a source but no version constraint: a new major on the next init can rewrite or replace resources in the plan.",
+      "fix": "Add version = \"~> X.Y\" (modules: a minimum like \">= X.Y\") and commit .terraform.lock.hcl with hashes for every CI/dev platform.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "infra/versions.tf",
+        "bad": "terraform {\n  required_providers {\n    aws = {\n      source = \"hashicorp/aws\"\n    }\n  }\n}",
+        "good": "terraform {\n  required_providers {\n    aws = {\n      source  = \"hashicorp/aws\"\n      version = \"~> 6.20\"\n    }\n  }\n}"
+      }
+    },
+    {
+      "id": "tf-module-registry-unpinned",
+      "severity": "medium",
+      "files": "\\.(tf|tofu)$",
+      "match": "^module[ \\t]+\"[\\w-]+\"[ \\t]*\\{(?=(?:\\n(?!\\})[^\\n]*){0,60}?\\n[ \\t]*source[ \\t]*=[ \\t]*\"(?:[\\w.-]+/)?[\\w-]+/[\\w-]+/[\\w-]+(?://[\\w./-]+)?\")(?:\\n(?![ \\t]*version[ \\t]*=)(?!\\})[^\\n]*){0,80}\\n\\}",
+      "message": "Registry module without version: every init can pull a new major with different resources, so plans change with no code change.",
+      "fix": "Add version = \"~> X.Y\" (exact for shared platform modules) and bump it in a reviewed PR with the plan diff.",
+      "see": "modules-testing-policy.md",
+      "examples": {
+        "path": "infra/network.tf",
+        "bad": "module \"vpc\" {\n  source = \"terraform-aws-modules/vpc/aws\"\n  name   = \"prod\"\n  cidr   = \"10.0.0.0/16\"\n}",
+        "good": "module \"vpc\" {\n  source  = \"terraform-aws-modules/vpc/aws\"\n  version = \"~> 6.5\"\n  name    = \"prod\"\n  cidr    = \"10.0.0.0/16\"\n}"
+      }
+    },
+    {
+      "id": "tf-module-git-unpinned",
+      "severity": "medium",
+      "files": "\\.(tf|tofu)$",
+      "match": "^[ \\t]*source[ \\t]*=[ \\t]*\"(?:git::|git@|github\\.com/|bitbucket\\.org/)(?:(?![^\"\\n]*[?&]ref=)[^\"\\n]+|[^\"\\n]*[?&]ref=(?:main|master|develop|trunk|HEAD)\\b[^\"\\n]*)\"",
+      "message": "Git module source tracks a branch (no ?ref= or ref=main): whoever pushes there changes your infrastructure on the next init.",
+      "fix": "Pin to a tag or commit: source = \"git::https://github.com/org/mod.git?ref=v1.4.0\" (third-party: full commit SHA).",
+      "see": "modules-testing-policy.md",
+      "examples": {
+        "path": "infra/main.tf",
+        "bad": "module \"dns\" {\n  source = \"git::https://github.com/acme/tf-dns.git\"\n}",
+        "good": "module \"dns\" {\n  source = \"git::https://github.com/acme/tf-dns.git?ref=v2.3.1\"\n}"
+      }
+    },
+    {
+      "id": "tf-secret-output-not-sensitive",
+      "severity": "high",
+      "files": "\\.(tf|tofu)$",
+      "match": "^output[ \\t]+\"[\\w-]+\"[ \\t]*\\{(?:\\n(?![ \\t]*sensitive[ \\t]*=[ \\t]*true)(?!\\})[^\\n]*){0,20}?\\n[ \\t]*value[ \\t]*=(?![^\\n]*\\.(?:arn|id|name|version_id)[ \\t]*$)[^\\n]*(?:password|private_key|secret_string|\\.secret\\b|access_token|auth_token)[^\\n]*(?:\\n(?![ \\t]*sensitive[ \\t]*=[ \\t]*true)(?!\\})[^\\n]*){0,20}\\n\\}",
+      "message": "Output exposes a password, key or token without sensitive = true: it is printed in plan/apply logs and CI output.",
+      "fix": "Add sensitive = true, or better do not output it: hand consumers a secret-manager ARN, or use ephemeral values and write-only arguments.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "infra/db/outputs.tf",
+        "bad": "output \"db_password\" {\n  value = random_password.db.result\n}",
+        "good": "output \"db_password\" {\n  value     = random_password.db.result\n  sensitive = true\n}"
+      }
+    },
+    {
+      "id": "tf-ignore-changes-all",
+      "severity": "low",
+      "files": "\\.(tf|tofu)$",
+      "match": "^[ \\t]*ignore_changes[ \\t]*=[ \\t]*all\\b",
+      "message": "ignore_changes = all freezes the resource: config edits silently do nothing and real drift or tampering is never shown.",
+      "fix": "List only the attributes another system owns (ignore_changes = [desired_count]) with a comment naming that owner.",
+      "see": "state-and-refactoring.md",
+      "examples": {
+        "path": "infra/ecs.tf",
+        "bad": "resource \"aws_ecs_service\" \"api\" {\n  name = \"api\"\n  lifecycle {\n    ignore_changes = all\n  }\n}",
+        "good": "resource \"aws_ecs_service\" \"api\" {\n  name = \"api\"\n  lifecycle {\n    # desired_count is owned by the autoscaler\n    ignore_changes = [desired_count]\n  }\n}"
+      }
+    },
+    {
+      "id": "tf-count-over-list",
+      "severity": "medium",
+      "files": "\\.(tf|tofu)$",
+      "when": "\\[count\\.index\\]",
+      "match": "^[ \\t]*count[ \\t]*=[ \\t]*length\\(",
+      "message": "count over a list addresses items by index: removing or reordering one entry shifts and recreates every later resource.",
+      "fix": "Use for_each = toset(list) or a map keyed by a stable name, and add moved blocks from [0], [1] ... to the new keys.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "infra/iam.tf",
+        "bad": "resource \"aws_iam_user\" \"dev\" {\n  count = length(var.developers)\n  name  = var.developers[count.index]\n}",
+        "good": "resource \"aws_iam_user\" \"dev\" {\n  for_each = toset(var.developers)\n  name     = each.key\n}"
+      }
+    },
+    {
+      "id": "tf-apply-without-saved-plan",
+      "severity": "medium",
+      "files": "^(?!(?:.*/)?[^/]*(?:e2e|test|sandbox|destroy)[^/]*$)(?:.*/)?(\\.github/workflows/[^/]+\\.ya?ml|\\.gitlab-ci\\.ya?ml|azure-pipelines\\.ya?ml|bitbucket-pipelines\\.ya?ml|Jenkinsfile|[^/]+\\.sh|Makefile|Taskfile\\.ya?ml|justfile)$",
+      "flags": "i",
+      "match": "\\b(?:terraform|tofu|terragrunt)\\b[^\\n]{0,60}?\\b(?:run[ \\t]+(?:--all[ \\t]+)?)?apply\\b(?=[^\\n]*-auto-approve)(?![^\\n]*plan)",
+      "message": "apply -auto-approve without a saved plan re-plans at apply time: what runs is not what was reviewed (and may include deletes).",
+      "fix": "plan -out=tfplan in the reviewed job, keep it as a private artifact, then apply tfplan from the same commit; re-plan if the state moved.",
+      "see": "modules-testing-policy.md",
+      "examples": {
+        "path": ".github/workflows/infra.yml",
+        "bad": "jobs:\n  apply:\n    runs-on: ubuntu-latest\n    steps:\n      - run: tofu init\n      - run: tofu apply -auto-approve",
+        "good": "jobs:\n  apply:\n    runs-on: ubuntu-latest\n    steps:\n      - run: tofu init -lockfile=readonly\n      - run: tofu apply -auto-approve tfplan"
+      }
+    },
+    {
+      "id": "pulumi-plain-secret-config",
+      "severity": "high",
+      "files": "(^|/)Pulumi\\.[\\w.-]+\\.ya?ml$",
+      "flags": "i",
+      "match": "^[ \\t]+[\\w-]+:\\w*(?:password|passwd|secret|token|apikey|api_key|privatekey|private_key)(?!\\w*(?:name|id|arn|ttl|path|length|expiry|ref|version|url)\\b)\\w*:[ \\t]+(?![0-9]+[ \\t]*$|true\\b|false\\b)[\"']?[^\\s\"'][^\\n]*$",
+      "message": "Secret stored as plain text in Pulumi stack config: it is committed to git and printed unmasked in previews.",
+      "fix": "Rotate it, then pulumi config set --secret <key> (stores secure: v1:...) or move it to a Pulumi ESC environment.",
+      "see": "pulumi.md",
+      "examples": {
+        "path": "infra/Pulumi.prod.yaml",
+        "bad": "config:\n  aws:region: eu-west-3\n  shop:dbPassword: Algiers-2026-db",
+        "good": "config:\n  aws:region: eu-west-3\n  shop:dbPassword:\n    secure: v1:AAABAJ0sample0ciphertext"
+      }
+    },
+    {
+      "id": "pulumi-secret-read-as-plain",
+      "severity": "medium",
+      "files": "\\.(ts|js|mjs|py|go)$",
+      "when": "@pulumi/pulumi|import pulumi|pulumi-go|sdk/v3/go/pulumi",
+      "flags": "i",
+      "match": "\\b(?:config|cfg|conf)\\.(?:get|require|try)(?:Object|_object)?\\(\\s*(?:ctx,\\s*)?[\"'][\\w-]*(?:password|passwd|secret|token|apikey|api_key|private_?key)(?![\\w-]*(?:name|id|arn|ttl|path|length|ref|version|url)[\"'])",
+      "message": "A secret config value is read with get/require instead of the secret variant: it becomes a plain Output, shown in diffs and stored unmasked.",
+      "fix": "Use config.requireSecret / getSecret (Python require_secret, Go cfg.RequireSecret) so the value stays a secret Output end to end.",
+      "see": "pulumi.md",
+      "examples": {
+        "path": "infra/index.ts",
+        "bad": "import * as pulumi from \"@pulumi/pulumi\";\nconst config = new pulumi.Config();\nconst dbPassword = config.require(\"dbPassword\");",
+        "good": "import * as pulumi from \"@pulumi/pulumi\";\nconst config = new pulumi.Config();\nconst dbPassword = config.requireSecret(\"dbPassword\");"
+      }
+    },
+    {
+      "id": "tf-init-upgrade-in-deploy",
+      "severity": "medium",
+      "files": "^(?!(?:.*/)?[^/]*(?:e2e|test)[^/]*$)(?:.*/)?(\\.github/workflows/[^/]+\\.ya?ml|\\.gitlab-ci\\.ya?ml|azure-pipelines\\.ya?ml|bitbucket-pipelines\\.ya?ml|Jenkinsfile|[^/]+\\.sh|Makefile|Taskfile\\.ya?ml|justfile)$",
+      "when": "\\b(?:terraform|tofu|terragrunt)\\b[^\\n]{0,60}\\bapply\\b",
+      "match": "\\b(?:terraform|tofu)\\b[^\\n]{0,40}\\binit\\b[^\\n]{0,80}[ \\t]-upgrade\\b(?![ \\t]*=[ \\t]*false)",
+      "message": "init -upgrade in a pipeline that applies: provider and module versions are re-resolved at deploy time, ignoring the reviewed lock file.",
+      "fix": "Run init -lockfile=readonly in plan/apply jobs; upgrade providers in a PR (init -upgrade + providers lock for all platforms) so the diff and plan get reviewed.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": ".github/workflows/deploy.yml",
+        "bad": "jobs:\n  deploy:\n    steps:\n      - run: terraform init -upgrade\n      - run: terraform plan -out=tfplan\n      - run: terraform apply tfplan",
+        "good": "jobs:\n  deploy:\n    steps:\n      - run: terraform init -lockfile=readonly\n      - run: terraform plan -out=tfplan\n      - run: terraform apply tfplan"
+      }
+    }
+  ]
+}

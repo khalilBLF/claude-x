@@ -1,0 +1,162 @@
+{
+  "domain": "css-design-systems",
+  "probes": [
+    {
+      "id": "tw-arbitrary-colour",
+      "severity": "low",
+      "files": "^(?!.*((^|/)emails?/|email-templates?/|template-components/|/og/|opengraph-image|twitter-image)).*\\.(html?|[jt]sx|vue|svelte|astro|mdx)$",
+      "match": "\\b(bg|text|border|ring|fill|stroke|from|via|to|outline|shadow|decoration|divide|accent|caret|placeholder)-\\[#[0-9a-fA-F]{3,8}\\]",
+      "message": "Hard-coded hex colour in a utility bypasses design tokens: it ignores dark mode, rebrands and contrast checks.",
+      "fix": "Add or reuse a semantic token (@theme / CSS variable) and use its utility, e.g. bg-surface or text-muted. Email and OG-image templates are exempt (no CSS variables there).",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/components/Badge.tsx",
+        "bad": "<span className=\"rounded px-2 bg-[#1e40af] text-white\">{label}</span>",
+        "good": "<span className=\"rounded px-2 bg-accent text-on-accent\">{label}</span>"
+      }
+    },
+    {
+      "id": "theme-resolved-after-hydration",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|vue|svelte)$",
+      "match": "(useEffect|useLayoutEffect|onMounted|onMount)\\(\\s*(async\\s*)?\\(\\)\\s*=>\\s*\\{[\\s\\S]{0,300}?localStorage\\.getItem\\(\\s*['\"](theme|color-?scheme|mode|appearance)['\"]",
+      "message": "Theme is read from storage after the first paint: every load flashes the wrong theme and may mismatch hydration.",
+      "fix": "Render data-theme on <html> from a cookie on the server, or resolve it in a tiny inline <head> script before paint.",
+      "see": "theming-and-tailwind-v4.md",
+      "examples": {
+        "path": "src/ThemeProvider.tsx",
+        "bad": "useEffect(() => {\n  const t = localStorage.getItem('theme');\n  document.documentElement.classList.toggle('dark', t === 'dark');\n}, []);",
+        "good": "const theme = cookies().get('theme')?.value; // server\nreturn <html data-theme={theme ?? 'light'} suppressHydrationWarning>{children}</html>;"
+      }
+    },
+    {
+      "id": "dark-theme-without-color-scheme",
+      "severity": "low",
+      "files": "\\.(css|scss|less|pcss)$",
+      "match": "(^|[},])\\s*(html)?(\\.dark|\\[data-theme=[\"']?dark[\"']?\\])\\s*\\{",
+      "unless": "color-scheme|--ifm-",
+      "message": "Dark theme defined without color-scheme: native inputs, scrollbars and autofill stay light, and light-dark() keeps light values.",
+      "fix": "Add color-scheme: dark inside the dark theme block (and color-scheme: light dark on :root).",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "app/globals.css",
+        "bad": ".dark {\n  --background: oklch(0.2 0 0);\n  --foreground: oklch(0.97 0 0);\n}",
+        "good": ".dark {\n  color-scheme: dark;\n  --background: oklch(0.2 0 0);\n  --foreground: oklch(0.97 0 0);\n}"
+      }
+    },
+    {
+      "id": "light-dark-without-color-scheme",
+      "severity": "medium",
+      "files": "\\.(css|scss|less|pcss)$",
+      "match": "light-dark\\(",
+      "unless": "color-scheme",
+      "message": "light-dark() is used but color-scheme is never set: it always resolves to the light value, so dark mode silently never applies.",
+      "fix": "Declare :root { color-scheme: light dark; } (and color-scheme on any forced-theme subtree).",
+      "see": "modern-css-baseline-2026.md",
+      "examples": {
+        "path": "src/styles/tokens.css",
+        "bad": ":root {\n  --surface: light-dark(#ffffff, #121212);\n}",
+        "good": ":root {\n  color-scheme: light dark;\n  --surface: light-dark(#ffffff, #121212);\n}"
+      }
+    },
+    {
+      "id": "tw-theme-runtime-var-not-inline",
+      "severity": "medium",
+      "files": "\\.(css|pcss)$",
+      "match": "@theme\\s*\\{[^}]{0,800}?:\\s*var\\(--(?!color-|font-|text-|spacing|radius-|shadow-|inset-shadow-|drop-shadow-|ease-|animate-|breakpoint-|container-|tracking-|leading-|blur-|perspective-|aspect-|default-)",
+      "message": "Tailwind @theme maps a token to a runtime variable without inline: utilities resolve it at :root, so dark or brand overrides on subtrees are ignored.",
+      "fix": "Use @theme inline { --color-bg: var(--background); } for tokens that point at theme-switched variables.",
+      "see": "theming-and-tailwind-v4.md",
+      "examples": {
+        "path": "app/globals.css",
+        "bad": "@theme {\n  --color-background: var(--background);\n}",
+        "good": "@theme inline {\n  --color-background: var(--background);\n}"
+      }
+    },
+    {
+      "id": "z-index-arms-race",
+      "severity": "low",
+      "files": "\\.(css|scss|less|pcss|[jt]sx|vue|svelte|astro|html?)$",
+      "match": "z-index\\s*:\\s*(9{3,}\\d*|\\d{5,})\\b|\\bz-\\[(9{3,}\\d*|\\d{5,})\\]|zIndex\\s*:\\s*(9{3,}\\d*|\\d{5,})\\b",
+      "message": "Extreme z-index value: a stacking arms race that still loses to overflow and new stacking contexts.",
+      "fix": "Use a z-index token scale (dropdown, sticky, overlay, toast) and the top layer (popover, <dialog>) for overlays.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/components/Toast.css",
+        "bad": ".toast { position: fixed; z-index: 99999; }",
+        "good": ".toast { position: fixed; z-index: var(--z-toast); }"
+      }
+    },
+    {
+      "id": "dtcg-legacy-keys",
+      "severity": "medium",
+      "files": "\\.tokens(\\.json)?$",
+      "match": "\"value\"\\s*:\\s*\"|\"type\"\\s*:\\s*\"(color|dimension|duration|fontFamily|fontWeight|number|shadow|typography|border|cubicBezier)\"",
+      "message": "Token file uses pre-standard keys (value/type without $): DTCG 2025.10 tools ignore them or fail the build.",
+      "fix": "Rename to $value, $type, $description; move tool data under $extensions with reverse-domain keys.",
+      "see": "tokens-dtcg-pipeline.md",
+      "examples": {
+        "path": "tokens/base.tokens.json",
+        "bad": "{ \"color\": { \"brand\": { \"value\": \"{color.blue.600}\", \"type\": \"color\" } } }",
+        "good": "{ \"color\": { \"brand\": { \"$value\": \"{color.blue.600}\", \"$type\": \"color\" } } }"
+      }
+    },
+    {
+      "id": "dtcg-dimension-as-string",
+      "severity": "medium",
+      "files": "\\.tokens(\\.json)?$",
+      "match": "\"\\$value\"\\s*:\\s*\"-?\\d*\\.?\\d+(px|rem|em|ms|s)\"",
+      "message": "Dimension or duration written as a string: DTCG 2025.10 requires an object with value and unit, so validating tools reject it.",
+      "fix": "Write { \"$value\": { \"value\": 16, \"unit\": \"px\" } } (units px or rem; durations ms or s).",
+      "see": "tokens-dtcg-pipeline.md",
+      "examples": {
+        "path": "tokens/space.tokens.json",
+        "bad": "{ \"space\": { \"md\": { \"$type\": \"dimension\", \"$value\": \"16px\" } } }",
+        "good": "{ \"space\": { \"md\": { \"$type\": \"dimension\", \"$value\": { \"value\": 16, \"unit\": \"px\" } } } }"
+      }
+    },
+    {
+      "id": "tw-dynamic-class-name",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|vue|svelte|astro)$",
+      "match": "(?<![-\\w])(bg|text|border|ring|fill|stroke|from|via|to|outline|decoration|divide|accent|caret|placeholder|shadow)-\\$?\\{[^}\\n]{1,40}\\}-\\d{2,3}\\b|(?<![-\\w])(bg|text|border|ring|fill|stroke|from|via|to|outline|decoration|divide|accent|caret)-[a-z]{3,10}-\\$\\{|['\"](bg|text|border|ring|fill|stroke|from|to)-['\"]\\s*\\+\\s*[\\w.]{1,40}\\s*\\+\\s*['\"]-\\d{2,3}\\b",
+      "message": "Tailwind class built by interpolation (bg-${c}-500): the scanner reads source as plain text, so the class is never generated.",
+      "fix": "Map each variant to a complete class string ({ red: \"bg-red-600\", blue: \"bg-blue-600\" }), or safelist with @source inline(\"bg-{red,blue}-600\"); better, use a semantic token.",
+      "see": "theming-and-tailwind-v4.md",
+      "examples": {
+        "path": "src/components/Badge.tsx",
+        "bad": "export const Badge = ({ color }) => <span className={`rounded px-2 bg-${color}-100 text-${color}-800`}>x</span>;",
+        "good": "const tone = { red: \"bg-red-100 text-red-800\", green: \"bg-green-100 text-green-800\" };\nexport const Badge = ({ color }) => <span className={`rounded px-2 ${tone[color]}`}>x</span>;"
+      }
+    },
+    {
+      "id": "full-height-100vh",
+      "severity": "low",
+      "files": "\\.(css|scss|less|pcss|m?[jt]sx|vue|svelte|astro)$",
+      "match": "\\b(min-|max-)?height\\s*:\\s*['\"]?100vh\\b|\\b(minHeight|maxHeight|height)\\s*:\\s*['\"]100vh['\"]",
+      "unless": "\\d+(dvh|svh|lvh)\\b|fill-available",
+      "message": "Full-height layout uses 100vh: on phones it is taller than the visible area (browser bars), so bottom buttons and inputs hide under the toolbar.",
+      "fix": "Use 100dvh (follows the toolbar, Baseline widely available) or 100svh for a stable smallest height; keep 100vh only as a fallback line before it.",
+      "see": "modern-css-baseline-2026.md",
+      "examples": {
+        "path": "src/styles/app.css",
+        "bad": ".shell { display: grid; min-height: 100vh; }",
+        "good": ".shell { display: grid; min-height: 100vh; min-height: 100dvh; }"
+      }
+    },
+    {
+      "id": "dtcg-color-as-string",
+      "severity": "medium",
+      "files": "\\.tokens(\\.json)?$",
+      "match": "\"\\$value\"\\s*:\\s*\"(#[0-9a-fA-F]{3,8}|(rgba?|hsla?|oklch|oklab|lab|lch|hwb|color)\\()",
+      "message": "Colour token value written as a CSS string: the DTCG 2025.10 Color module requires an object, so conforming tools reject or mis-read it.",
+      "fix": "Write { \"$value\": { \"colorSpace\": \"oklch\", \"components\": [0.55, 0.2, 262], \"hex\": \"#2867e4\" } }; aliases like \"{color.blue.600}\" stay strings.",
+      "see": "tokens-dtcg-pipeline.md",
+      "examples": {
+        "path": "tokens/color.tokens.json",
+        "bad": "{ \"color\": { \"brand\": { \"$type\": \"color\", \"$value\": \"#1e40af\" } } }",
+        "good": "{ \"color\": { \"brand\": { \"$type\": \"color\", \"$value\": { \"colorSpace\": \"srgb\", \"components\": [0.118, 0.251, 0.686], \"hex\": \"#1e40af\" } } } }"
+      }
+    }
+  ]
+}

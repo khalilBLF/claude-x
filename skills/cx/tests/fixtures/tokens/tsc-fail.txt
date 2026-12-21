@@ -1,0 +1,28 @@
+src/bugs.ts(5,21): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+src/bugs.ts(6,3): error TS2322: Type 'number' is not assignable to type 'string'.
+src/bugs.ts(11,21): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+src/bugs.ts(12,3): error TS2322: Type 'number' is not assignable to type 'string'.
+src/bugs.ts(17,21): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+src/bugs.ts(18,3): error TS2322: Type 'number' is not assignable to type 'string'.
+src/bugs.ts(23,21): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+src/bugs.ts(24,3): error TS2322: Type 'number' is not assignable to type 'string'.
+src/bugs.ts(29,21): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+src/bugs.ts(30,3): error TS2322: Type 'number' is not assignable to type 'string'.
+src/bugs.ts(35,21): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+src/bugs.ts(36,3): error TS2322: Type 'number' is not assignable to type 'string'.
+src/bugs.ts(41,21): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+src/bugs.ts(42,3): error TS2322: Type 'number' is not assignable to type 'string'.
+src/bugs.ts(47,21): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+src/bugs.ts(48,3): error TS2322: Type 'number' is not assignable to type 'string'.
+src/bugs.ts(53,21): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+src/bugs.ts(54,3): error TS2322: Type 'number' is not assignable to type 'string'.
+src/bugs.ts(59,21): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+src/bugs.ts(60,3): error TS2322: Type 'number' is not assignable to type 'string'.
+src/bugs.ts(65,21): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+src/bugs.ts(66,3): error TS2322: Type 'number' is not assignable to type 'string'.
+src/bugs.ts(71,21): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+src/bugs.ts(72,3): error TS2322: Type 'number' is not assignable to type 'string'.
+src/bugs.ts(77,21): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+src/bugs.ts(78,3): error TS2322: Type 'number' is not assignable to type 'string'.
+src/bugs.ts(83,21): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+src/bugs.ts(84,3): error TS2322: Type 'number' is not assignable to type 'string'.

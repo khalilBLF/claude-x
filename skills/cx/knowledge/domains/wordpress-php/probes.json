@@ -1,0 +1,175 @@
+{
+  "domain": "wordpress-php",
+  "probes": [
+    {
+      "id": "wpdb-interpolated-sql",
+      "severity": "high",
+      "files": "\\.php$",
+      "match": "\\$wpdb->(query|get_results|get_var|get_row|get_col)\\(\\s*(\"[^\"\\n]{0,300}\\$(?!wpdb\\b|table\\w*\\b|\\w*_table\\b|\\w*table_name\\b|charset_collate\\b|prefix\\b|this->(?:get_)?\\w*table)\\w|'[^;\\n]{0,300}?\\.\\s*\\$(?!wpdb\\b|table\\w*\\b|\\w*_table\\b|\\w*table_name\\b|charset_collate\\b|prefix\\b|this->(?:get_)?\\w*table)\\w)",
+      "message": "SQL string built with a PHP variable and run without $wpdb->prepare(), so a user-influenced value becomes SQL injection.",
+      "fix": "Use $wpdb->prepare() with %d/%s/%f/%i placeholders and pass values as arguments; esc_like() for LIKE; allowlist ORDER BY columns.",
+      "see": "plugin-security.md",
+      "examples": {
+        "path": "includes/class-acme-reports.php",
+        "bad": "$rows = $wpdb->get_results( \"SELECT * FROM {$wpdb->posts} WHERE post_author = $author_id\" );",
+        "good": "$rows = $wpdb->get_results( $wpdb->prepare( \"SELECT * FROM {$wpdb->posts} WHERE post_author = %d\", $author_id ) );"
+      }
+    },
+    {
+      "id": "rest-route-no-permission-callback",
+      "severity": "high",
+      "files": "\\.php$",
+      "match": "\\bregister_rest_route\\(\\s*[^,;]{1,120},\\s*[^,;]{1,200},\\s*(?:array\\s*\\(|\\[)(?:(?!permission_callback|function\\s*\\(|\\bfn\\s*\\()[^;]){0,900}[\\])]\\s*\\)\\s*;",
+      "message": "REST route registered without permission_callback: the endpoint is open to everyone (WordPress only logs a notice).",
+      "fix": "Add 'permission_callback' => fn( $r ) => current_user_can( 'edit_post', (int) $r['id'] ), or '__return_true' only for public read-only data.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "includes/rest.php",
+        "bad": "register_rest_route( 'acme/v1', '/notes', [ 'methods' => 'POST', 'callback' => 'acme_create_note' ] );",
+        "good": "register_rest_route( 'acme/v1', '/notes', [ 'methods' => 'POST', 'callback' => 'acme_create_note', 'permission_callback' => fn() => current_user_can( 'edit_posts' ) ] );"
+      }
+    },
+    {
+      "id": "rest-write-route-public",
+      "severity": "high",
+      "files": "\\.php$",
+      "match": "['\"]methods['\"]\\s*=>\\s*(['\"](POST|PUT|PATCH|DELETE)['\"]|WP_REST_Server::(CREATABLE|EDITABLE|DELETABLE|ALLMETHODS))[^;]{0,400}?['\"]permission_callback['\"]\\s*=>\\s*['\"]__return_true['\"]|['\"]permission_callback['\"]\\s*=>\\s*['\"]__return_true['\"][^;]{0,400}?['\"]methods['\"]\\s*=>\\s*(['\"](POST|PUT|PATCH|DELETE)['\"]|WP_REST_Server::(CREATABLE|EDITABLE|DELETABLE|ALLMETHODS))",
+      "message": "A state-changing REST route uses __return_true as permission_callback, so every visitor can create, edit or delete through it.",
+      "fix": "Check a capability on the target object (current_user_can( 'edit_post', $id )) or a verified ownership token; keep __return_true for public GET routes only.",
+      "see": "plugin-security.md",
+      "examples": {
+        "path": "includes/rest.php",
+        "bad": "register_rest_route( 'acme/v1', '/settings', [ 'methods' => WP_REST_Server::EDITABLE, 'callback' => 'acme_save', 'permission_callback' => '__return_true' ] );",
+        "good": "register_rest_route( 'acme/v1', '/settings', [ 'methods' => WP_REST_Server::EDITABLE, 'callback' => 'acme_save', 'permission_callback' => fn() => current_user_can( 'manage_options' ) ] );"
+      }
+    },
+    {
+      "id": "echo-raw-superglobal",
+      "severity": "high",
+      "files": "\\.php$",
+      "match": "(\\becho|\\bprint|<\\?=)\\s*\\(?\\s*\\$_(GET|POST|REQUEST|COOKIE|SERVER)\\[",
+      "message": "Request data printed straight into the page: reflected XSS that runs in the victim's session (admin takeover if an admin clicks).",
+      "fix": "Escape for the context at output: echo esc_html( sanitize_text_field( wp_unslash( $_GET['q'] ?? '' ) ) ); esc_attr in attributes, esc_url for links.",
+      "see": "plugin-security.md",
+      "examples": {
+        "path": "templates/search-form.php",
+        "bad": "<input name=\"q\" value=\"<?php echo $_GET['q']; ?>\">",
+        "good": "<input name=\"q\" value=\"<?php echo esc_attr( wp_unslash( $_GET['q'] ?? '' ) ); ?>\">"
+      }
+    },
+    {
+      "id": "ajax-or-admin-post-no-nonce",
+      "severity": "high",
+      "files": "\\.php$",
+      "match": "add_action\\(\\s*['\"](wp_ajax|admin_post)_(?!nopriv_)\\w+['\"]",
+      "unless": "check_ajax_referer|wp_verify_nonce|check_admin_referer|[Nn]once",
+      "message": "Logged-in AJAX/admin-post handler with no nonce check in the file: a malicious page can make an admin's browser run it (CSRF).",
+      "fix": "Call check_ajax_referer( 'action' ) or check_admin_referer( 'action' ) first, then current_user_can(), then sanitise input.",
+      "see": "plugin-security.md",
+      "examples": {
+        "path": "admin/ajax.php",
+        "bad": "add_action( 'wp_ajax_acme_save', function () {\n  update_option( 'acme_label', sanitize_text_field( wp_unslash( $_POST['label'] ) ) );\n} );",
+        "good": "add_action( 'wp_ajax_acme_save', function () {\n  check_ajax_referer( 'acme_save' );\n  if ( ! current_user_can( 'manage_options' ) ) wp_send_json_error( null, 403 );\n  update_option( 'acme_label', sanitize_text_field( wp_unslash( $_POST['label'] ) ) );\n} );"
+      }
+    },
+    {
+      "id": "extract-request-data",
+      "severity": "high",
+      "files": "\\.php$",
+      "match": "\\bextract\\(\\s*\\$_(GET|POST|REQUEST|COOKIE)\\b",
+      "message": "extract() on request data lets the client overwrite any local variable ($user_id, $is_admin, $file) in the handler.",
+      "fix": "Read the exact keys you need with defaults and sanitise each: $label = sanitize_text_field( wp_unslash( $_POST['label'] ?? '' ) );",
+      "see": "plugin-security.md",
+      "examples": {
+        "path": "includes/form-handler.php",
+        "bad": "extract( $_POST );\nacme_save_profile( $user_id, $name );",
+        "good": "$name = sanitize_text_field( wp_unslash( $_POST['name'] ?? '' ) );\nacme_save_profile( get_current_user_id(), $name );"
+      }
+    },
+    {
+      "id": "query-posts-call",
+      "severity": "medium",
+      "files": "\\.php$",
+      "match": "(?<!->)(?<!::)(?<!function )\\bquery_posts\\(",
+      "message": "query_posts() replaces the main query after it ran: doubles queries, breaks pagination and conditional tags for other code.",
+      "fix": "Change the main query in pre_get_posts (if ( $q->is_main_query() && ! is_admin() )) or run a secondary new WP_Query and wp_reset_postdata().",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "wp-content/themes/acme/archive.php",
+        "bad": "query_posts( 'cat=3&posts_per_page=6' );\nwhile ( have_posts() ) : the_post();",
+        "good": "$q = new WP_Query( [ 'cat' => 3, 'posts_per_page' => 6, 'no_found_rows' => true ] );\nwhile ( $q->have_posts() ) : $q->the_post();"
+      }
+    },
+    {
+      "id": "wp-redirect-from-request",
+      "severity": "medium",
+      "files": "\\.php$",
+      "match": "\\bwp_redirect\\(\\s*(\\$_(GET|POST|REQUEST)|esc_url(_raw)?\\(\\s*\\$_(GET|POST|REQUEST)|wp_unslash\\(\\s*\\$_(GET|POST|REQUEST)|sanitize_url\\(\\s*\\$_(GET|POST|REQUEST))",
+      "message": "wp_redirect() to a URL from the request is an open redirect: phishing links on your domain, and token leaks via redirect chains.",
+      "fix": "Use wp_safe_redirect( wp_validate_redirect( $url, admin_url() ) ); exit; and extend allowed_redirect_hosts only for known hosts.",
+      "see": "plugin-security.md",
+      "examples": {
+        "path": "includes/login.php",
+        "bad": "wp_redirect( $_GET['redirect_to'] );\nexit;",
+        "good": "wp_safe_redirect( wp_validate_redirect( wp_unslash( $_GET['redirect_to'] ?? '' ), home_url() ) );\nexit;"
+      }
+    },
+    {
+      "id": "php-implicit-nullable-param",
+      "severity": "low",
+      "files": "\\.php$",
+      "flags": "i",
+      "match": "function\\s*&?\\s*\\w*\\s*\\((?:[^()]{0,200}?,)?\\s*(?!mixed\\b|null\\b)[a-z_\\\\][\\w\\\\]*\\s+&?\\$\\w+\\s*=\\s*null\\b",
+      "message": "Typed parameter with a null default but no ? (implicitly nullable) is deprecated in PHP 8.4 and floods logs with deprecation notices.",
+      "fix": "Make it explicit: ?Foo $x = null (or Foo|null $x = null); keeps working on PHP 7.1+.",
+      "see": "performance-ops.md",
+      "examples": {
+        "path": "src/Service/Mailer.php",
+        "bad": "public function send( string $to, Template $tpl = null ) {",
+        "good": "public function send( string $to, ?Template $tpl = null ) {"
+      }
+    },
+    {
+      "id": "unbounded-posts-per-page",
+      "severity": "low",
+      "files": "^(?!.*(?:uninstall|upgrade|migrat|import-export|/cli/|-cli\\.php)).*\\.php$",
+      "match": "['\"](posts_per_page|numberposts)['\"]\\s*=>\\s*-1\\b",
+      "message": "Query loads every matching post into memory: fine at 50 posts, a fatal memory error or multi-second page at 50,000.",
+      "fix": "Page through results (paged or ID cursor) with a fixed size, and use 'fields' => 'ids' and 'no_found_rows' => true for batch jobs.",
+      "see": "performance-ops.md",
+      "examples": {
+        "path": "includes/export.php",
+        "bad": "$posts = get_posts( [ 'post_type' => 'product', 'posts_per_page' => -1 ] );",
+        "good": "$ids = get_posts( [ 'post_type' => 'product', 'posts_per_page' => 200, 'paged' => $page, 'fields' => 'ids', 'no_found_rows' => true ] );"
+      }
+    },
+    {
+      "id": "update-option-from-request",
+      "severity": "high",
+      "files": "\\.php$",
+      "match": "\\b(?:update_option|add_option|update_site_option|delete_option)\\(\\s*[a-z_(\\s]{0,60}\\$_(?:POST|GET|REQUEST)\\[",
+      "message": "Option name taken from the request: any caller can set users_can_register + default_role=administrator and take over the site.",
+      "fix": "Map the request to a fixed allowlist of your own option names (in_array strict); never let input choose which option is written; check nonce + manage_options.",
+      "see": "plugin-security.md",
+      "examples": {
+        "path": "includes/ajax-settings.php",
+        "bad": "update_option( $_POST['name'], sanitize_text_field( wp_unslash( $_POST['value'] ) ) );",
+        "good": "$allowed = [ 'acme_label', 'acme_color' ];\n$name = sanitize_key( wp_unslash( $_POST['name'] ?? '' ) );\nif ( in_array( $name, $allowed, true ) ) { update_option( $name, sanitize_text_field( wp_unslash( $_POST['value'] ?? '' ) ) ); }"
+      }
+    },
+    {
+      "id": "user-role-from-request",
+      "severity": "high",
+      "files": "\\.php$",
+      "match": "['\"]role['\"]\\s*=>\\s*[a-z_(\\s]{0,60}\\$_(?:POST|GET|REQUEST)\\[|->(?:set|add)_role\\(\\s*[a-z_(\\s]{0,60}\\$_(?:POST|GET|REQUEST)\\[",
+      "message": "User role taken from the request in registration/profile code: a visitor signs up as administrator (a top plugin CVE class).",
+      "fix": "Assign a fixed role (get_option('default_role') or your own) server-side; if staff may choose, allowlist roles and require current_user_can('promote_users').",
+      "see": "plugin-security.md",
+      "examples": {
+        "path": "includes/class-register.php",
+        "bad": "$user_id = wp_insert_user( [ 'user_login' => $login, 'user_pass' => $pass, 'role' => sanitize_text_field( $_POST['role'] ) ] );",
+        "good": "$user_id = wp_insert_user( [ 'user_login' => $login, 'user_pass' => $pass, 'role' => 'subscriber' ] );"
+      }
+    }
+  ]
+}
