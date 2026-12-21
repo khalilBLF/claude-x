@@ -24,7 +24,7 @@
 
 </div>
 
-**Claude Code على الويب أو الهاتف:** حمّل `cx-plugin-v10.0.0.zip` من [آخر إصدار](https://github.com/khalilBLF/claude-x/releases/latest)، ثم ارفعه في claude.ai من Customize ← Plugins ← Upload plugin.
+**Claude Code على الويب أو الهاتف:** حمّل [ملف ZIP للمستودع](https://github.com/khalilBLF/claude-x/archive/refs/heads/main.zip) (Code ← Download ZIP)، ثم ارفعه في claude.ai من Customize ← Plugins ← Upload plugin.
 
 بعدها اطلب ببساطة: «ابنِ لي متجراً بالعربية مع الدفع بالبطاقة»، «هذا الاختبار ما زال يفشل»، «هل هو جاهز للإطلاق؟»، أو اكتب `/cx`.
 

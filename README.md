@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/khalilBLF/claude-x/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/khalilBLF/claude-x?label=release&color=257de0"></a>
+  <img alt="Version" src="https://img.shields.io/badge/version-10.0.0-257de0">
   <img alt="Claude Code plugin" src="https://img.shields.io/badge/Claude%20Code-plugin-257de0">
   <img alt="100 domains" src="https://img.shields.io/badge/domains-100-257de0">
   <img alt="1147 probes" src="https://img.shields.io/badge/bug%20detectors-1%2C147-257de0">
@@ -36,7 +36,7 @@
 /plugin install cx@cx
 ```
 
-**Claude Code on the web or the phone app:** download `cx-plugin-v10.0.0.zip` from the [latest release](https://github.com/khalilBLF/claude-x/releases/latest), then upload it in claude.ai under Customize → Plugins → Upload plugin.
+**Claude Code on the web or the phone app:** download the [repository ZIP](https://github.com/khalilBLF/claude-x/archive/refs/heads/main.zip) (Code → Download ZIP), then upload it in claude.ai under Customize → Plugins → Upload plugin.
 
 Then just ask: *"build me a store with Arabic and card payments"*, *"this test still fails"*, *"is it ready to launch?"*, or type `/cx`.
 
