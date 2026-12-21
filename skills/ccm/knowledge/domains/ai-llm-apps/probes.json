@@ -1,0 +1,202 @@
+{
+  "domain": "ai-llm-apps",
+  "probes": [
+    {
+      "id": "retired-claude-model-id",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|py|go|rb|java|kt|cs|php|ya?ml|toml|json|env\\.example)$",
+      "match": "[\"']claude-(?:instant|2\\.|3-(?:opus|sonnet|haiku)|3-5-(?:sonnet|haiku)|3-7-sonnet|sonnet-4-5|sonnet-4-20250514|sonnet-4[\"'`]|opus-4-1|opus-4-20250514|opus-4[\"'`]|opus-4-5)(?![\\w.-]*@)",
+      "unless": "\\b(?:RETIRED|DEPRECATED|SUPERSEDED|LEGACY|retired|deprecated|superseded|legacy)_MODELS\\b|\\b(?:retired|deprecated|superseded)_models\\b|model-deprecations",
+      "message": "Model ID is retired on the Claude API (or Opus 4.5, retiring 2027-01-22): every call returns 404 not_found.",
+      "fix": "Move to a current ID (claude-opus-5-6, claude-sonnet-5-6, claude-haiku-5-5) in one config constant and re-run the eval set.",
+      "see": "claude-api.md",
+      "examples": {
+        "path": "src/llm/config.ts",
+        "bad": "export const MODEL = 'claude-3-5-sonnet-20241022';",
+        "good": "export const MODEL = 'claude-sonnet-5-6';"
+      }
+    },
+    {
+      "id": "claude-sampling-params",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|py)$",
+      "when": "@anthropic-ai/sdk|from anthropic import|import anthropic",
+      "match": "^\\s*[\"']?(temperature|top_p|top_k)[\"']?\\s*[:=]\\s*[\\d.]",
+      "unless": "openai|ollama|litellm|google\\.genai|mistral",
+      "message": "temperature/top_p/top_k sent to Claude: API version 2026-10-21 rejects them with 400 on every model.",
+      "fix": "Delete the sampling params; steer variety in the prompt and depth with output_config.effort.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "app/llm.py",
+        "bad": "import anthropic\nmsg = client.messages.create(\n    model=MODEL,\n    max_tokens=2000,\n    temperature=0.2,\n    messages=msgs)",
+        "good": "import anthropic\nmsg = client.messages.create(\n    model=MODEL,\n    max_tokens=2000,\n    output_config={\"effort\": \"low\"},\n    messages=msgs)"
+      }
+    },
+    {
+      "id": "claude-budget-tokens",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|py)$",
+      "when": "@anthropic-ai/sdk|anthropic",
+      "match": "[\"']?budget_tokens[\"']?\\s*[:=]\\s*(?:\\d|[A-Z][A-Z0-9_]{2,}\\b)",
+      "unless": "claude-(sonnet|opus)-4-[56]|claude-haiku-4-5",
+      "message": "Extended-thinking budget_tokens is a 400 on Claude 4.7+ models; thinking is adaptive and steered by effort.",
+      "fix": "Remove the thinking block and set output_config: {effort: 'low'|'medium'|'high'}; keep max_tokens large enough for thinking + answer.",
+      "see": "claude-api.md",
+      "examples": {
+        "path": "src/agent.ts",
+        "bad": "import Anthropic from '@anthropic-ai/sdk';\nconst r = await client.messages.create({ model: MODEL, max_tokens: 16000, thinking: { type: 'enabled', budget_tokens: 8000 }, messages });",
+        "good": "import Anthropic from '@anthropic-ai/sdk';\nconst r = await client.messages.create({ model: MODEL, max_tokens: 16000, output_config: { effort: 'high' }, messages });"
+      }
+    },
+    {
+      "id": "openai-call-no-output-cap",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|py)$",
+      "match": "\\b(?:chat\\.completions|responses)\\.create\\((?![\\s\\S]{0,800}max_(?:completion_|output_)?tokens)",
+      "message": "OpenAI-style call without an output cap: a looping or verbose answer bills up to the model maximum on every request.",
+      "fix": "Pass max_completion_tokens (Chat Completions) or max_output_tokens (Responses) sized to the task, and handle the length finish_reason.",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "server/summarize.ts",
+        "bad": "const r = await openai.chat.completions.create({ model, messages });",
+        "good": "const r = await openai.chat.completions.create({ model, messages, max_completion_tokens: 800 });"
+      }
+    },
+    {
+      "id": "claude-rejected-request-shape",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|py)$",
+      "when": "claude-(?:opus|sonnet)-5-[56]|claude-(?:fable|mythos)-5-[12]",
+      "match": "[\"']?tool_choice[\"']?\\s*[:=]\\s*\\{\\s*[\"']?type[\"']?\\s*:\\s*[\"'](?:any|tool)[\"']|[\"']?thinking[\"']?\\s*[:=]\\s*\\{\\s*[\"']?type[\"']?\\s*:\\s*[\"']disabled[\"']",
+      "message": "Forced tool_choice (any/tool) or disabled thinking is a 400 on Opus/Sonnet 5.6, Opus 5.5, Sonnet 5.5 and Fable 5.1/5.2: every such request fails.",
+      "fix": "Use tool_choice auto + strict: true + name the tool in the prompt (or output_config.format); cut thinking by lowering effort to low (Sonnet 5.5 only: between_tools; on 5.6 between_tools is a 400 too).",
+      "see": "claude-api.md",
+      "examples": {
+        "path": "app/extract.py",
+        "bad": "MODEL = \"claude-opus-5-5\"\nresp = client.messages.create(model=MODEL, max_tokens=2000, tools=[EXTRACT], tool_choice={\"type\": \"tool\", \"name\": \"extract\"}, messages=msgs)\n",
+        "good": "MODEL = \"claude-opus-5-5\"\nresp = client.messages.create(model=MODEL, max_tokens=2000, tools=[EXTRACT], tool_choice={\"type\": \"auto\"}, messages=msgs)\n"
+      }
+    },
+    {
+      "id": "claude-5-6-removed-request-shape",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|py)$",
+      "when": "claude-(?:opus|sonnet)-5-6",
+      "match": "[\"']between_tools[\"']|[\"']?computer_20251124[\"']?|[\"']nullable[\"']\\s*:\\s*(?:true|True)",
+      "message": "Opus/Sonnet 5.6 return 400 here: thinking cannot be turned off (between_tools), computer_20251124 is replaced, nullable is refused.",
+      "fix": "Omit thinking and set output_config.effort to low; use computer_toolset_20260801; write anyOf with {\"type\": \"null\"} instead of nullable.",
+      "see": "claude-api.md",
+      "examples": {
+        "path": "app/agent.py",
+        "bad": "MODEL = \"claude-sonnet-5-6\"\nresp = client.messages.create(model=MODEL, max_tokens=4000, thinking={\"type\": \"between_tools\"}, messages=msgs)\n",
+        "good": "MODEL = \"claude-sonnet-5-6\"\nresp = client.messages.create(model=MODEL, max_tokens=4000, output_config={\"effort\": \"low\"}, messages=msgs)\n"
+      }
+    },
+    {
+      "id": "untrusted-text-in-system-prompt",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|py)$",
+      "flags": "i",
+      "match": "\\bsystem(?:_prompt)?[\"']?\\s*[:=]\\s*(?:f[\"']|`)[^\\n]{0,300}(?:\\{|\\$\\{)\\s*(?:docs?|documents?|context|retrieved\\w*|chunks?|page|html|email\\w*|search_?results?|tool_?(?:output|result)s?|scraped\\w*|req\\.body|request\\.(?:json|body|form|args)|user_?input)\\b",
+      "message": "Retrieved, tool or user text is interpolated into the system prompt: injected instructions gain system-level authority.",
+      "fix": "Keep the system prompt static; pass untrusted text in the user turn or tool_result inside tags (<document>), and keep tool authority in code.",
+      "see": "agent-loops-and-injection.md",
+      "examples": {
+        "path": "rag/answer.py",
+        "bad": "system = f\"You are a support bot. Use this context: {context}\"\nresp = client.messages.create(model=MODEL, max_tokens=1000, system=system, messages=msgs)",
+        "good": "system = SYSTEM_PROMPT\nmsgs = [{\"role\": \"user\", \"content\": f\"<documents>{context}</documents>\\n\\n{question}\"}]"
+      }
+    },
+    {
+      "id": "llm-output-to-code-sink",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|py)$",
+      "match": "(?<![\\w.])(?:eval|exec)\\s*\\(\\s*[\\w.\\[\\]\"']{0,80}\\.(?:text|content|output_text|choices)\\b|\\.innerHTML\\s*\\+?=\\s*[\\w.\\[\\]\"']{0,80}\\.(?:text|content|output_text|choices)\\b",
+      "when": "anthropic|openai|ollama|completion|llm",
+      "message": "Model output runs as code or HTML: anyone who can steer the model (prompt injection) gets code execution or XSS.",
+      "fix": "Parse output into a schema (JSON + validation) and act on fields in code; render with textContent or a sanitizer, never eval/exec/innerHTML.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "web/chat.js",
+        "bad": "const completion = await openai.chat.completions.create({ model, messages, max_completion_tokens: 500 });\nout.innerHTML = completion.choices[0].message.content;",
+        "good": "const completion = await openai.chat.completions.create({ model, messages, max_completion_tokens: 500 });\nout.textContent = completion.choices[0].message.content;"
+      }
+    },
+    {
+      "id": "unbounded-agent-loop",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|py)$",
+      "when": "tool_use|tool_calls|stop_reason|finish_reason",
+      "match": "^\\s*while\\s*\\(?\\s*(?:True|true|1)\\s*\\)?\\s*[:{][\\s\\S]{0,600}?(?:messages\\.(?:create|stream)|chat\\.completions\\.create|responses\\.create|generate_content)\\(",
+      "unless": "max_?(?:turns|iterations|steps|tool_?calls|loops)|MAX_?(?:TURNS|ITERATIONS|STEPS|TOOL_?CALLS|LOOPS)|[Bb]udget|deadline|DEADLINE",
+      "message": "Tool-use loop with no turn, cost or time cap: a model that keeps calling tools spends money until the process dies.",
+      "fix": "Loop on stop_reason with MAX_TURNS, a token/cost budget and a wall-clock deadline checked in code; stop with a clear error when hit.",
+      "see": "agent-loops-and-injection.md",
+      "examples": {
+        "path": "agent/run.py",
+        "bad": "while True:\n    resp = client.messages.create(model=MODEL, max_tokens=4000, tools=TOOLS, messages=msgs)\n    if resp.stop_reason != \"tool_use\":\n        break",
+        "good": "for turn in range(MAX_TURNS):\n    resp = client.messages.create(model=MODEL, max_tokens=4000, tools=TOOLS, messages=msgs)\n    if resp.stop_reason != \"tool_use\":\n        break"
+      }
+    },
+    {
+      "id": "llm-key-in-client-bundle",
+      "severity": "high",
+      "files": "\\.(m?[jt]sx?|vue|svelte|astro|html|py|ya?ml)$",
+      "tests": true,
+      "match": "dangerouslyAllowBrowser\\s*:\\s*true|\\b(?:NEXT_PUBLIC|VITE|EXPO_PUBLIC|REACT_APP|PUBLIC|NUXT_PUBLIC)_\\w{0,30}(?:ANTHROPIC|OPENAI|CLAUDE|GEMINI|GROQ|MISTRAL|OPENROUTER)\\w{0,30}(?:KEY|TOKEN|SECRET)|\\bsk-ant-(?:api|admin)\\d{2}-[A-Za-z0-9_-]{20,}",
+      "message": "LLM API key reaches the browser or the repo: anyone can extract it from the bundle and spend on your account.",
+      "fix": "Call the model from a server route with a server-only env var; revoke any exposed key. dangerouslyAllowBrowser only for bring-your-own-key apps.",
+      "see": "MODULE.md#security",
+      "examples": {
+        "path": "src/lib/ai.ts",
+        "bad": "const client = new OpenAI({ apiKey: process.env.NEXT_PUBLIC_OPENAI_API_KEY, dangerouslyAllowBrowser: true });",
+        "good": "const res = await fetch('/api/chat', { method: 'POST', body: JSON.stringify({ messages }) });"
+      }
+    },
+    {
+      "id": "claude-content-first-block-text",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|py)$",
+      "when": "from anthropic|import anthropic|@anthropic-ai/sdk|new Anthropic\\(",
+      "match": "(?<!content\\[0\\]\\.type\\s{0,3}===?\\s{0,3}[\"']text[\"'][^;]{0,80})\\b(message|msg|resp|response|res|completion|result|reply|out|output)\\.content\\[0\\]\\.text\\b",
+      "message": "Reads content[0].text: on Claude 5 models adaptive thinking is on by default, so the first block can be thinking and this crashes or returns nothing.",
+      "fix": "Join the text blocks by type: \"\".join(b.text for b in msg.content if b.type == \"text\") (JS: msg.content.filter(b => b.type === \"text\")).",
+      "see": "MODULE.md#rules",
+      "examples": {
+        "path": "src/summarize.py",
+        "bad": "import anthropic\nclient = anthropic.Anthropic()\nmsg = client.messages.create(model=MODEL, max_tokens=2000, messages=msgs)\nreturn msg.content[0].text\n",
+        "good": "import anthropic\nclient = anthropic.Anthropic()\nmsg = client.messages.create(model=MODEL, max_tokens=2000, messages=msgs)\nreturn \"\".join(b.text for b in msg.content if b.type == \"text\")\n"
+      }
+    },
+    {
+      "id": "claude-assistant-prefill",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|py)$",
+      "when": "from anthropic|import anthropic|@anthropic-ai/sdk|new Anthropic\\(",
+      "match": "[\"']?role[\"']?\\s*:\\s*[\"']assistant[\"']\\s*,\\s*[\"']?content[\"']?\\s*:\\s*([\"'`])(\\{|\\[|<[a-z_]{1,20}>)\\1",
+      "message": "Prefills the assistant turn with \"{\", \"[\" or \"<\" to force a format: Claude 4.6+ models reject a last-turn prefill with HTTP 400.",
+      "fix": "Remove the prefill; use output_config.format with a JSON schema (messages.parse) or strict tools for shape, the system prompt for tone.",
+      "see": "claude-api.md",
+      "examples": {
+        "path": "src/extract.ts",
+        "bad": "import Anthropic from \"@anthropic-ai/sdk\";\nconst msg = await client.messages.create({ model: MODEL, max_tokens: 1024,\n  messages: [{ role: \"user\", content: prompt }, { role: \"assistant\", content: \"{\" }] });\n",
+        "good": "import Anthropic from \"@anthropic-ai/sdk\";\nconst msg = await client.messages.create({ model: MODEL, max_tokens: 1024,\n  messages: [{ role: \"user\", content: prompt }],\n  output_config: { format: { type: \"json_schema\", schema } } });\n"
+      }
+    },
+    {
+      "id": "timestamp-in-cached-system-prompt",
+      "severity": "medium",
+      "files": "\\.(m?[jt]sx?|py)$",
+      "when": "cache_control",
+      "match": "system\\s*[=:]\\s*f[\"'][^\\n]{0,300}\\{\\s*(datetime\\.(now|utcnow)|date\\.today|time\\.time)\\(|system\\s*[=:]\\s*`[^`]{0,300}\\$\\{\\s*(new Date\\(|Date\\.now\\()",
+      "message": "Current time is interpolated into the cached system prompt: the prefix changes every call, so cache_control never hits and you pay full input price.",
+      "fix": "Keep the system prompt static; pass the date in the latest user turn (after the cache breakpoint), rounded to the day if possible.",
+      "see": "MODULE.md#patterns",
+      "examples": {
+        "path": "app/chat.py",
+        "bad": "system = f\"You are a support bot. Now: {datetime.now().isoformat()}\\n\" + POLICY\nresp = client.messages.create(model=MODEL, max_tokens=800, cache_control={\"type\": \"ephemeral\"}, system=system, messages=msgs)\n",
+        "good": "system = \"You are a support bot.\\n\" + POLICY\nmsgs[-1][\"content\"] = f\"Today: {date.today()}\\n\" + msgs[-1][\"content\"]\nresp = client.messages.create(model=MODEL, max_tokens=800, cache_control={\"type\": \"ephemeral\"}, system=system, messages=msgs)\n"
+      }
+    }
+  ]
+}

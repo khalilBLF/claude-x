@@ -1,12 +1,12 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.svg">
-    <img alt="Claude X: the engineering harness that proves its work. 100 expert domains, 1,147 bug detectors, 62 of 62 attacks held." src="docs/assets/hero-light.svg" width="100%">
+    <img alt="Claude Code Max: the engineering harness that proves its work. 100 expert domains, 1,148 bug detectors, 62 of 62 attacks held." src="docs/assets/hero-light.svg" width="100%">
   </picture>
 </p>
 
 <p align="center">
-  <img alt="Version" src="https://img.shields.io/badge/version-10.0.0-257de0">
+  <img alt="Version" src="https://img.shields.io/badge/version-10.1.0-257de0">
   <img alt="Claude Code plugin" src="https://img.shields.io/badge/Claude%20Code-plugin-257de0">
   <img alt="100 domains" src="https://img.shields.io/badge/domains-100-257de0">
   <img alt="1147 probes" src="https://img.shields.io/badge/bug%20detectors-1%2C147-257de0">
@@ -16,7 +16,7 @@
 
 <p align="center">
   <a href="#install-in-30-seconds">Install</a> ·
-  <a href="#why-claude-x">Why</a> ·
+  <a href="#why-claude-code-max">Why</a> ·
   <a href="#what-you-get">What you get</a> ·
   <a href="#measured-not-promised">Numbers</a> ·
   <a href="#100-expert-domains">Domains</a> ·
@@ -25,29 +25,29 @@
 
 ---
 
-**Claude X turns Claude Code into an engineer that shows its work.** It routes every task to the right expert playbook out of 100, points Claude at the exact lines most likely to be wrong, and blocks the word "done" until a test, a gate or a real browser run proves it. Everything it claims below was measured by scripts in this repository.
+**Claude Code Max turns Claude Code into an engineer that shows its work.** It routes every task to the right expert playbook out of 100, points Claude at the exact lines most likely to be wrong, and blocks the word "done" until a test, a gate or a real browser run proves it. Everything it claims below was measured by scripts in this repository.
 
 ## Install in 30 seconds
 
 **Claude Code (terminal or desktop):**
 
 ```
-/plugin marketplace add khalilBLF/claude-x
-/plugin install cx@cx
+/plugin marketplace add khalilBLF/ccm
+/plugin install ccm@ccm
 ```
 
-**Claude Code on the web or the phone app:** download the [repository ZIP](https://github.com/khalilBLF/claude-x/archive/refs/heads/main.zip) (Code → Download ZIP), then upload it in claude.ai under Customize → Plugins → Upload plugin.
+**Claude Code on the web or the phone app:** download the [repository ZIP](https://github.com/khalilBLF/ccm/archive/refs/heads/main.zip) (Code → Download ZIP), then upload it in claude.ai under Customize → Plugins → Upload plugin.
 
-Then just ask: *"build me a store with Arabic and card payments"*, *"this test still fails"*, *"is it ready to launch?"*, or type `/cx`.
+Then just ask: *"build me a store with Arabic and card payments"*, *"this test still fails"*, *"is it ready to launch?"*, or type `/ccm`.
 
-## Why Claude X
+## Why Claude Code Max
 
-AI coding agents fail in three expensive ways. Claude X is built against each one.
+AI coding agents fail in three expensive ways. Claude Code Max is built against each one.
 
-| The failure | What Claude X does about it |
+| The failure | What Claude Code Max does about it |
 |---|---|
 | **"Done!" with nothing proven** | A Stop hook re-runs the gate when code changed and refuses to finish on FAIL. Features live in `features.json` with executable acceptance steps; only a passing run marks one verified. |
-| **Generic code that misses the field's traps** | 100 domain playbooks written like a senior specialist's notes: versions checked in December 2026, thresholds, failure catalogs, and 1,147 detectors that point to `file:line` before Claude edits. |
+| **Generic code that misses the field's traps** | 100 domain playbooks written like a senior specialist's notes: versions checked in December 2026, thresholds, failure catalogs, and 1,148 detectors that point to `file:line` before Claude edits. |
 | **Burning context on noise** | Hooks squeeze tool output without losing a single failing test or error location, read one function instead of a whole file, and refuse to re-read what did not change. |
 
 <p align="center">
@@ -81,11 +81,11 @@ AI coding agents fail in three expensive ways. Claude X is built against each on
 |---|---|
 | `node scripts/run-tests.mjs` | 117 of 118 pass; the one left needs a browser |
 | `node scripts/redteam.mjs` | 62 of 62 attacks held |
-| `node kit/probe.mjs --selftest` | 1,147 detectors, each proven on a bad and a good example |
+| `node kit/probe.mjs --selftest` | 1,148 detectors, each proven on a bad and a good example |
 | Routing benchmark, 78 tasks in 4 languages | right domain in the top 3 for 78 of 78, first for 75 |
 | All detectors on 1,143 real Python files | 71 leads, none stalled; v9.0 gave 96 with fewer detectors |
 
-Commands run from `skills/cx/`. Full report: [VALIDATION.md](skills/cx/VALIDATION.md).
+Commands run from `skills/ccm/`. Full report: [VALIDATION.md](skills/ccm/VALIDATION.md).
 
 ## 100 expert domains
 
@@ -103,7 +103,7 @@ Every module has the same shape: what to inspect first, defaults with verified v
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/growth-dark.svg">
-    <img alt="Growth by version: domains 27, 38, 50, 100, 100; detectors none, none, 428, 1,053, 1,147." src="docs/assets/growth-light.svg" width="100%">
+    <img alt="Growth by version: domains 27, 38, 50, 100, 100; detectors none, none, 428, 1,053, 1,148." src="docs/assets/growth-light.svg" width="100%">
   </picture>
 </p>
 
@@ -111,14 +111,14 @@ Every module has the same shape: what to inspect first, defaults with verified v
 
 | Command | What it does |
 |---|---|
-| `/cx` | the skill itself: picks the workflow for your request |
-| `/cx:status` | features, last verdicts, git state and the next step |
-| `/cx:verify` | re-proves the project: gate, every verified feature, smoke |
-| `/cx:route <task>` | which domain playbooks fit a task |
-| `/cx:probe` | known traps already in the code, as `file:line` leads |
-| `/cx:mutate` | are the tests strong enough for the lines you changed? |
-| `/cx:doctor` | which checks can run on this machine |
-| `/cx:pr` | a pull-request body from the collected evidence |
+| `/ccm` | the skill itself: picks the workflow for your request |
+| `/ccm:status` | features, last verdicts, git state and the next step |
+| `/ccm:verify` | re-proves the project: gate, every verified feature, smoke |
+| `/ccm:route <task>` | which domain playbooks fit a task |
+| `/ccm:probe` | known traps already in the code, as `file:line` leads |
+| `/ccm:mutate` | are the tests strong enough for the lines you changed? |
+| `/ccm:doctor` | which checks can run on this machine |
+| `/ccm:pr` | a pull-request body from the collected evidence |
 
 ## FAQ
 
@@ -126,14 +126,18 @@ Every module has the same shape: what to inspect first, defaults with verified v
 
 **Will it slow Claude down?** The skill file is about 5k tokens, domain knowledge loads only for the task at hand, and picking the right playbooks takes about a tenth of a second.
 
-**Can I trust the domain content?** Each fact was checked against official pages in December 2026; what could not be confirmed is labelled in place or removed. Sources and licences are in [CREDITS.md](skills/cx/CREDITS.md).
+**Can I trust the domain content?** Each fact was checked against official pages in December 2026; what could not be confirmed is labelled in place or removed. Sources and licences are in [CREDITS.md](skills/ccm/CREDITS.md).
+
+**Is it current with Claude Opus 5.6 and Sonnet 5.6?** Yes. 10.1 covers their model IDs, the `medium` default effort, always-on thinking and the requests they now reject with a 400, and a detector flags those requests in your code.
+
+**Was it called Claude X?** Yes, until 10.1. Installs named `cx` or `ultron-max` keep working.
 
 **Is it free?** Yes, MIT licensed.
 
 ## Contributing
 
-Issues and pull requests are welcome. Run `node scripts/run-tests.mjs` and `node scripts/validate-skill.mjs` from `skills/cx/` before you open one.
+Issues and pull requests are welcome. Run `node scripts/run-tests.mjs` and `node scripts/validate-skill.mjs` from `skills/ccm/` before you open one.
 
-If Claude X saved you a broken release or a wasted afternoon, a ⭐ helps other people find it.
+If Claude Code Max saved you a broken release or a wasted afternoon, a ⭐ helps other people find it.
 
-<sub>Claude X is an independent project, not made or endorsed by Anthropic. Claude and Claude Code are trademarks of Anthropic.</sub>
+<sub>Claude Code Max is an independent project, not made or endorsed by Anthropic. Claude and Claude Code are trademarks of Anthropic.</sub>

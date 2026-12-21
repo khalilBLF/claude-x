@@ -1,0 +1,42 @@
+# Self-test of the Claude Code Max skill on Linux, Windows and macOS (copied to the plugin repository by build-plugin.mjs).
+name: ccm selftest
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        node: [20, 24, 26]   # 20 = engines minimum (EOL 2026-04-30), 24 and 26 = LTS lines
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: skills/ccm
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Browser (Linux only; other OSes report the browser checks as NOT_RUN)
+        if: runner.os == 'Linux'
+        run: npm i -g playwright && npx playwright install --with-deps chromium
+      - name: Package integrity
+        run: node scripts/validate-skill.mjs .
+      - name: Unit and package tests
+        run: node scripts/run-tests.mjs tests
+      - name: Design tests
+        run: |
+          node design/scripts/ud-validate.mjs
+          node scripts/run-tests.mjs design/tests
+      - name: Harness selftest
+        run: node scripts/selftest.mjs ${{ runner.os != 'Linux' && '--no-browser' || '' }}
+      - name: Guard red team
+        run: node scripts/redteam.mjs

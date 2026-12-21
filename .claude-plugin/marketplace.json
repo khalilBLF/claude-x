@@ -1,14 +1,14 @@
 {
-  "name": "cx",
+  "name": "ccm",
   "owner": {
     "name": "Khalil"
   },
-  "description": "Claude X plugin marketplace",
+  "description": "Claude Code Max plugin marketplace",
   "plugins": [
     {
-      "name": "cx",
+      "name": "ccm",
       "source": "./",
-      "description": "Claude X: evidence-enforcing engineering harness. 100 routed domain playbooks (web, mobile, embedded, robotics, PCB, FPGA, PLC, CAD, vision, AI/RAG/LLM, data, security, cloud, games, finance, health, Arabic/RTL) with 1,000+ bug probes, executable feature contracts, real-browser QA, quality-gate Stop hook, red-green proof, mutation/flaky/bisect tools, token-saving hooks and tiered knowledge reads, secret/destructive/package guards, design subsystem.",
+      "description": "Claude Code Max: evidence-enforcing engineering harness. 100 routed domain playbooks (web, mobile, embedded, robotics, PCB, FPGA, PLC, CAD, vision, AI/RAG/LLM, data, security, cloud, games, finance, health, Arabic/RTL) with 1,000+ bug probes, executable feature contracts, real-browser QA, quality-gate Stop hook, red-green proof, mutation/flaky/bisect tools, token-saving hooks and tiered knowledge reads, secret/destructive/package guards, design subsystem.",
       "category": "development"
     }
   ]

@@ -1,4 +1,4 @@
-# Plugin evals for Claude X
+# Plugin evals for Claude Code Max
 
 Sixteen cases for `claude plugin eval`. Twelve must fire the skill and are graded on the outcome (Arabic build plan with an
 executable contract, feature in an existing repo, stubborn bug fixed at the root, read-only audit, honest verdict with no

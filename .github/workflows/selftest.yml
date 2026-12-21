@@ -1,5 +1,5 @@
-# Self-test of the Claude X skill on Linux, Windows and macOS (copied to the plugin repository by build-plugin.mjs).
-name: cx selftest
+# Self-test of the Claude Code Max skill on Linux, Windows and macOS (copied to the plugin repository by build-plugin.mjs).
+name: ccm selftest
 on:
   push:
   pull_request:
@@ -17,7 +17,7 @@ jobs:
     timeout-minutes: 25
     defaults:
       run:
-        working-directory: skills/cx
+        working-directory: skills/ccm
     steps:
       - uses: actions/checkout@v7
         with:
